@@ -214,6 +214,7 @@ export function EventCard({ event, now, showDate = false }: { event: PublicEvent
           {!event.openToAll && <span className="rounded-full px-3 py-1 ring-1 ring-current/40">Members or group only</span>}
         </div>
       )}
+      {event.signUpNote && <p className="mt-2 text-sm font-semibold">{event.signUpNote}</p>}
 
       <p className="mt-3 flex items-start gap-1.5 text-sm opacity-90">
         <PinIcon className="mt-0.5 size-4 shrink-0" />

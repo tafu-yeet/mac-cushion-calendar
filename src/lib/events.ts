@@ -38,6 +38,9 @@ export type PublicEvent = {
   registration: "required" | "recommended" | "drop_in" | "unknown";
   registrationWhere: "rubric" | "link_in_bio" | "form" | "qr_code" | "at_the_door" | "other" | null;
   registrationUrl: string | null;
+  // A note for visitors that a person wrote by hand, e.g. a cap or a giveaway. The worker's own
+  // registration_note (the words it decided from) stays in the admin.
+  signUpNote: string | null;
   checkedAt: string | null; // when its post or Rubric listing was last seen still there
   // Why it may be off or changed, while the worker's flag waits for a person (null when nothing's in doubt).
   headsUp: string | null;
@@ -55,7 +58,7 @@ export type PublicEvent = {
 export const EVENTS_TAG = "events";
 
 const COLUMNS = `id, club_id, name, category, event_type, tags, has_free_food, food_description, cost, price, starts_at, ends_at, start_time_known, location, off_campus, hosted_by, open_to_all,
-  ticket_url, schedule_status, registration, registration_where, registration_url, checked_at, flags, communities, highlighted, source,
+  ticket_url, schedule_status, registration, registration_where, registration_url, registration_note, reviewed_fields, checked_at, flags, communities, highlighted, source,
   clubs (name, instagram_username, communities, logo_path), posts (permalink, deleted_at), event_series (days, ends_on, source_url)`;
 
 type Row = {
@@ -81,6 +84,8 @@ type Row = {
   registration: string;
   registration_where: string | null;
   registration_url: string | null;
+  registration_note: string | null;
+  reviewed_fields: string[] | null;
   checked_at: string | null;
   flags: string[];
   communities: string[];
@@ -141,6 +146,7 @@ function toPublicEvent(r: Row): PublicEvent {
     registration: r.registration as PublicEvent["registration"],
     registrationWhere: r.registration_where as PublicEvent["registrationWhere"],
     registrationUrl: r.registration_url,
+    signUpNote: (r.reviewed_fields ?? []).includes("registration_note") ? r.registration_note : null,
     checkedAt: r.checked_at,
     headsUp: r.schedule_status === "scheduled" ? headsUp(r.flags) : null,
     communities: [...new Set([...(r.clubs?.communities ?? []), ...(r.communities ?? [])])],

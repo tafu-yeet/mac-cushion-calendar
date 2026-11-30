@@ -38,6 +38,7 @@ export function event(overrides: Partial<PublicEvent> & { date?: string; start?:
     registration: "unknown",
     registrationWhere: null,
     registrationUrl: null,
+    signUpNote: null,
     checkedAt: null,
     headsUp: null,
     communities: [],

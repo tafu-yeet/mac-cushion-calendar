@@ -326,6 +326,7 @@ function Registration({ event, buttonClass, isToday }: { event: PublicEvent; but
             </a>
           </>
         )}
+        {event.signUpNote && <span className="mt-0.5 block font-semibold">{event.signUpNote}</span>}
       </p>
     );
   }
@@ -333,6 +334,7 @@ function Registration({ event, buttonClass, isToday }: { event: PublicEvent; but
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-current/10 px-4 py-3">
       <p className="text-sm">
         <span className="font-bold">Registration required:</span> {where.label}
+        {event.signUpNote && <span className="mt-0.5 block font-semibold">{event.signUpNote}</span>}
         {/* Found on the day: spots may be gone, so say so rather than let someone walk over for nothing. */}
         {isToday && signUpFirst(event) && <span className="mt-0.5 block">It&apos;s today, so check sign-up is still open before you go.</span>}
       </p>
