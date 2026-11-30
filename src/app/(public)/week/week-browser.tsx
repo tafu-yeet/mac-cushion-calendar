@@ -35,7 +35,7 @@ export function WeekBrowser({
   const withFood = live.filter((e) => e.hasFreeFood).length;
   const hiddenForGroups = filters.limited
     ? 0
-    : days.flatMap((d) => d.events).filter((e) => !e.openToAll && matchesFilters(e, { ...filters, limited: true }, personal)).length;
+    : days.flatMap((d) => d.events).filter((e) => !e.openToAll && !e.highlighted && matchesFilters(e, { ...filters, limited: true }, personal)).length;
 
   const week = (start: string) => calendarHref("week", start === thisMonday ? null : start, filters);
   const day = (date: string) => calendarHref("day", date === today ? null : date, filters);

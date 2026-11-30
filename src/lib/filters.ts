@@ -163,8 +163,10 @@ export function matchesFilters(e: PublicEvent, f: Filters, personal?: Personal |
   if (f.food && !e.hasFreeFood) return false;
   if (f.freeEntry && e.cost !== "free") return false;
   if (personal && f.followed && !personal.follows.has(e.clubId)) return false;
-  // A followed club's members-only events are for its members: "Followed clubs" shows those too.
-  if (!f.limited && !e.openToAll && !(personal && f.followed)) return false;
+  // Events for one group are hidden by default. A followed club's members-only events are for
+  // its members, so "Followed clubs" shows those, and a highlighted one shows to everyone (its
+  // card still says "Members or group only"): someone chose to promote it.
+  if (!f.limited && !e.openToAll && !e.highlighted && !(personal && f.followed)) return false;
   if (personal && f.fits && clashesWithSchedule(e, activeBlocks(personal.busy, personal.today))) return false;
   return matchesSearch(e, f.q);
 }

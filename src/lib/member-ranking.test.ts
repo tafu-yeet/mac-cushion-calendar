@@ -72,3 +72,19 @@ describe("the members' feed filters", () => {
     expect(matchesFilters(followedMembersOnly, f)).toBe(false);
   });
 });
+
+describe("events for one group", () => {
+  const groupOnly = event({ openToAll: false });
+
+  it("are hidden by default and shown with the toggle", () => {
+    expect(matchesFilters(groupOnly, DEFAULT_FILTERS)).toBe(false);
+    expect(matchesFilters(groupOnly, { ...DEFAULT_FILTERS, limited: true })).toBe(true);
+  });
+
+  it("show to everyone when highlighted, but other filters still apply", () => {
+    const highlighted = event({ openToAll: false, highlighted: true, hasFreeFood: false });
+    expect(matchesFilters(highlighted, DEFAULT_FILTERS)).toBe(true);
+    expect(matchesFilters(highlighted, DEFAULT_FILTERS, null)).toBe(true);
+    expect(matchesFilters(highlighted, { ...DEFAULT_FILTERS, food: true })).toBe(false);
+  });
+});

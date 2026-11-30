@@ -76,6 +76,7 @@ export function WhatsOn({ events, today, now: serverNow, fromUrl }: { events: Pu
     : events.filter(
         (e) =>
           !e.openToAll &&
+          !e.highlighted && // already shown
           dates.includes(dateOf(e)) &&
           inWindow(e, slot) !== false &&
           !(dateOf(e) === today && e.startTimeKnown && endMs(e) <= now) &&
