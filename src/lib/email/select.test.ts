@@ -5,6 +5,8 @@ import {
   dedupeKey,
   digestIsEmpty,
   digestWeek,
+  emailable,
+  foodKind,
   remindersDue,
   selectClubPosts,
   selectDigest,
@@ -36,13 +38,55 @@ describe("digestWeek: when the Sunday email is due", () => {
 describe("selectDigest", () => {
   const follows = new Set([1]);
 
-  it("puts followed clubs first, then interests, each earliest first", () => {
+  it("picks followed clubs and interests only, and lists them earliest first", () => {
     const art = event({ clubId: 2, category: "arts", date: "2026-11-30" });
     const followedLater = event({ clubId: 1, date: "2026-12-02" });
     const followedSooner = event({ clubId: 1, date: "2026-12-01" });
     const unrelated = event({ clubId: 3, category: "sports" });
-    const { picks } = selectDigest([art, followedLater, followedSooner, unrelated], { follows, interests: ["arts"] });
-    expect(picks).toEqual([followedSooner, followedLater, art]);
+    const { picks, top } = selectDigest([art, followedLater, followedSooner, unrelated], { follows, interests: ["arts"] });
+    expect(picks).toEqual([art, followedSooner, followedLater]);
+    // The best-scored pick names the email: a followed club beats an interest.
+    expect(top).toBe(followedSooner);
+  });
+
+  it("chooses the 8 best-scored events, not the 8 earliest", () => {
+    // Nine arts events early in the week, and a followed club's arts event with dinner on Sunday.
+    const early = Array.from({ length: 9 }, (_, i) => event({ clubId: 10 + i, category: "arts", date: "2026-11-30", start: `1${i}:00`, end: `1${i}:30` }));
+    const best = event({ clubId: 1, category: "arts", hasFreeFood: true, foodDescription: "dinner", date: "2026-12-06" });
+    const { picks, top } = selectDigest([...early, best], { follows, interests: ["arts"] });
+    expect(picks).toHaveLength(8);
+    expect(picks).toContain(best);
+    expect(picks.at(-1)).toBe(best); // still shown in date order
+    expect(top).toBe(best);
+  });
+
+  it("ranks events that fit the member's classes above ones that clash", () => {
+    // Classes Monday 10 AM to noon (2026-11-30 is a Monday).
+    const busy = [{ weekday: 1, start: 10 * 60, end: 12 * 60, termEndsOn: "2026-12-31" }];
+    const clashes = Array.from({ length: 8 }, (_, i) => event({ clubId: 10 + i, category: "arts", date: "2026-11-30", start: "10:30", end: "11:30" }));
+    const fits = event({ clubId: 20, category: "arts", date: "2026-11-30", start: "18:00", end: "19:00" });
+    const { picks } = selectDigest([...clashes, fits], { follows, interests: ["arts"], busy });
+    expect(picks).toContain(fits);
+    expect(picks).toHaveLength(8);
+  });
+
+  it("ranks a real meal above snacks, and snacks above no food", () => {
+    const plain = event({ clubId: 10, category: "arts" });
+    const snacks = event({ clubId: 11, category: "arts", hasFreeFood: true, foodDescription: "cookies and tea" });
+    const pizza = event({ clubId: 12, category: "arts", hasFreeFood: true, foodDescription: "Pizza" });
+    expect(selectDigest([plain, snacks, pizza], { follows, interests: ["arts"] }).top).toBe(pizza);
+    expect(selectDigest([plain, snacks], { follows, interests: ["arts"] }).top).toBe(snacks);
+  });
+
+  it("leaves out off-campus, postponed and volunteers-only events, in both sections", () => {
+    const guelph = event({ clubId: 1, hasFreeFood: true, foodDescription: "lunch", offCampus: true });
+    const postponed = event({ clubId: 1, hasFreeFood: true, scheduleStatus: "postponed" });
+    const volunteers = event({ clubId: 1, hasFreeFood: true, foodDescription: "lunch for volunteers" });
+    const ok = event({ clubId: 1, hasFreeFood: true, foodDescription: "tacos" });
+    const d = selectDigest([guelph, postponed, volunteers, ok], { follows, interests: ["free_food"] });
+    expect(d.picks).toEqual([ok]);
+    expect(d.freeFood).toEqual([]);
+    expect([guelph, postponed, volunteers, ok].map(emailable)).toEqual([false, false, false, true]);
   });
 
   it("stops at 8 events and 3 per club", () => {
@@ -80,9 +124,34 @@ describe("selectDigest", () => {
     expect(freeFood.map((e) => e.startsAt)).toEqual([...freeFood.map((e) => e.startsAt)].sort());
   });
 
+  it("puts free food that fits the member's classes, then meals, ahead of the rest", () => {
+    const busy = [{ weekday: 1, start: 10 * 60, end: 12 * 60, termEndsOn: "2026-12-31" }];
+    const duringClass = Array.from({ length: 5 }, (_, i) => event({ clubId: 20 + i, hasFreeFood: true, foodDescription: "pizza", date: "2026-11-30", start: "10:30", end: "11:00" }));
+    const snackLater = event({ clubId: 30, hasFreeFood: true, foodDescription: "snacks", date: "2026-11-30", start: "15:00", end: "16:00" });
+    const lunchLater = event({ clubId: 31, hasFreeFood: true, foodDescription: "lunch", date: "2026-12-01", start: "15:00", end: "16:00" });
+    const { freeFood } = selectDigest([...duringClass, snackLater, lunchLater], { follows: new Set(), interests: [], busy });
+    // Both events after class make the five (three of the class-time ones fill the rest).
+    expect(freeFood).toHaveLength(5);
+    expect(freeFood).toEqual(expect.arrayContaining([snackLater, lunchLater]));
+
+    // Without a schedule: a meal on Sunday beats five snacks earlier in the week.
+    const snacks = Array.from({ length: 5 }, (_, i) => event({ clubId: 40 + i, hasFreeFood: true, foodDescription: "cookies", date: "2026-11-30" }));
+    const tacos = event({ clubId: 50, hasFreeFood: true, foodDescription: "tacos", date: "2026-12-06" });
+    expect(selectDigest([...snacks, tacos], { follows: new Set(), interests: [] }).freeFood).toContain(tacos);
+  });
+
   it("is empty when nothing matches and there's no free food, so it isn't sent", () => {
     const d = selectDigest([event({ clubId: 9, category: "sports" })], { follows, interests: ["arts"] });
     expect(digestIsEmpty(d)).toBe(true);
+  });
+});
+
+describe("foodKind", () => {
+  it("tells meals from snacks", () => {
+    const kind = (foodDescription: string | null, hasFreeFood = true) => foodKind({ hasFreeFood, foodDescription });
+    expect(["pizza", "Costco hot dogs", "free lunch", "tacos", "Dinner provided"].map((d) => kind(d))).toEqual(["meal", "meal", "meal", "meal", "meal"]);
+    expect(["free snacks", "cookies", null].map((d) => kind(d))).toEqual(["snack", "snack", "snack"]);
+    expect(kind("pizza", false)).toBeNull();
   });
 });
 

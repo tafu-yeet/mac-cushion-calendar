@@ -222,13 +222,14 @@ async function sendDigests(admin: Admin, sender: Sender, people: Person[], monda
   if (!people.length) return;
   const ids = people.map((p) => p.userId);
   const key = dedupeKey.digest(monday);
-  const [events, follows, interests, done] = await Promise.all([
+  const [events, follows, interests, busy, done] = await Promise.all([
     getEventsBetween(dayStartIso(monday), dayStartIso(addDays(monday, 7))),
     admin.from("club_follows").select("user_id, club_id").in("user_id", ids),
     admin.from("user_interests").select("user_id, interest").in("user_id", ids),
+    admin.from("busy_blocks").select("user_id, weekday, start_minute, end_minute, term_ends_on").in("user_id", ids),
     admin.from("email_sends").select("user_id").eq("dedupe_key", key).in("user_id", ids),
   ]);
-  for (const r of [follows, interests, done]) if (r.error) throw new Error(`Couldn't load digest data: ${r.error.message}`);
+  for (const r of [follows, interests, busy, done]) if (r.error) throw new Error(`Couldn't load digest data: ${r.error.message}`);
   const sent = new Set(done.data!.map((r) => r.user_id));
 
   for (const to of people) {
@@ -237,6 +238,9 @@ async function sendDigests(admin: Admin, sender: Sender, people: Person[], monda
     const digest = selectDigest<PublicEvent>(events, {
       follows: new Set(follows.data!.filter((f) => f.user_id === to.userId).map((f) => f.club_id)),
       interests: interests.data!.filter((i) => i.user_id === to.userId).map((i) => i.interest).filter((i): i is Interest => isInterest(i)),
+      busy: busy.data!
+        .filter((b) => b.user_id === to.userId)
+        .map((b) => ({ weekday: b.weekday, start: b.start_minute, end: b.end_minute, termEndsOn: b.term_ends_on })),
     });
     if (digestIsEmpty(digest)) continue;
     await sender.send(to, "digest", key, [...digest.picks, ...digest.freeFood].map((e) => e.id), "digest", () =>
