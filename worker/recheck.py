@@ -34,6 +34,7 @@ from typing import Callable
 
 from supabase import Client
 
+import reposts
 import store
 from auto_approve import name_similarity, word_overlap
 from extractors import ExtractionError, ExtractorUnavailable, new_pipeline
@@ -176,6 +177,7 @@ def daily(sb: Client, fetch_club: Callable[[Client, dict], None], force: bool = 
             continue
         if caption is None:
             sb.table("posts").update({"deleted_at": datetime.now(timezone.utc).isoformat()}).eq("id", post["id"]).execute()
+            _merge_reposts(lambda: reposts.after_posts_deleted(sb, [post["id"]]))
         else:
             store.mark_seen(sb, [post["id"]])
             if not store._same_caption(caption, post["caption"]) and not _truncated_match(caption, post["caption"]):
@@ -189,7 +191,10 @@ def daily(sb: Client, fetch_club: Callable[[Client, dict], None], force: bool = 
         if post.get("deleted_at") and e["schedule_status"] == "scheduled":
             note = (f"The Instagram post about this event ({post['permalink']}) was deleted or is unavailable; "
                     "it may be cancelled. Check with the club.")
-            if store.flag_event(sb, e["id"], "instagram_post_deleted", note):
+            raised = store.flag_event(sb, e["id"], "instagram_post_deleted", note)
+            # Reposted with a fix? Then the repost takes over, and the flag goes (reposts.py).
+            merged = _merge_reposts(lambda e=e: reposts.check(sb, e["id"], "post_deleted"))
+            if raised and not merged:
                 flagged.append((e["id"], note))
 
     # 4. Edited captions: read again and compare.
@@ -204,6 +209,15 @@ def daily(sb: Client, fetch_club: Callable[[Client, dict], None], force: bool = 
 
     _remember_run()
     return flagged
+
+
+def _merge_reposts(run: Callable[[], object]) -> bool:
+    """Runs a repost check; a failure is printed, never stops the recheck. Returns whether it merged."""
+    try:
+        return bool(run())
+    except Exception as e:  # noqa: BLE001 - the flag stays for a person
+        print(f"  repost check failed ({type(e).__name__}: {e})")
+        return False
 
 
 def _truncated_match(page: str, stored: str | None) -> bool:

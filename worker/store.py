@@ -10,6 +10,7 @@ from curl_cffi import requests
 from supabase import Client, create_client
 
 import auto_approve
+import reposts
 from clean import clean_food, clean_place
 from extractors import FinalEvent, PostResult, Usage
 from fetchers import Attempt, Post
@@ -310,8 +311,9 @@ def save_extraction(sb: Client, post: dict, result: PostResult) -> list[dict]:
         decision = auto_approve.review(sb, row, result.verified_by, club_name, post["posted_at"])
         row["decision"] = decision.reason or "published"
         replaced += decision.reject_others
+    saved: list[dict] = []
     if rows:
-        sb.table("events").insert([{k: v for k, v in row.items() if k != "decision"} for row in rows]).execute()
+        saved = sb.table("events").insert([{k: v for k, v in row.items() if k != "decision"} for row in rows]).execute().data
     for event_id, note in replaced:  # older copies this post's events replace
         auto_approve.reject(sb, event_id, note)
     extraction = {"is_event": result.is_event, "reason": result.reason, "model": result.first_model,
@@ -324,6 +326,11 @@ def save_extraction(sb: Client, post: dict, result: PostResult) -> list[dict]:
         "extraction_error": None,
         "extracted_at": now().isoformat(),
     }).eq("id", post["id"]).execute()
+    # A repost of a published event whose post was deleted takes that event's place (reposts.py).
+    try:
+        reposts.after_extraction(sb, saved)
+    except Exception as e:  # noqa: BLE001 - the events are saved either way; a person can merge it
+        print(f"  post {post['id']}: repost check failed ({type(e).__name__}: {e})")
     return rows
 
 

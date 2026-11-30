@@ -48,6 +48,7 @@ import logos
 import merge
 import recheck
 import registration
+import reposts
 import rubric
 import series
 import store
@@ -108,6 +109,10 @@ def fetch_club(sb: Client, club: dict) -> None:
         gone, back = store.mark_missing_posts(sb, club["id"], result.posts)
         if gone or back:
             print(f"  @{username}: {len(gone)} post(s) gone from the profile, {len(back)} back")
+        try:
+            reposts.after_posts_deleted(sb, gone)  # a repost already read takes the deleted post's event's place
+        except Exception as e:  # noqa: BLE001 - the daily recheck flags the event for a person instead
+            print(f"  @{username}: repost check failed ({type(e).__name__}: {e})")
     to_extract = [row for row in new_rows if row["extraction_status"] == "pending"]
     for row in to_extract:
         try:
