@@ -47,7 +47,7 @@ def main() -> int:
                 continue
             if i:
                 time.sleep(random.uniform(*DELAY_S))
-            _, followers = profile_page.fetch(
+            _, followers, *_ = profile_page.fetch(
                 club["instagram_username"], None, lambda a, club_id=club["id"]: store.log_attempt(sb, club_id, a)
             )
             if followers is not None:

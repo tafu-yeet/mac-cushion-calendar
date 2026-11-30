@@ -22,6 +22,26 @@ export function clubInitials(name: string): string {
   return (words.length ? words : [name]).slice(0, 2).map((w) => initial(w) ?? "").join("");
 }
 
+/**
+ * The club's circle beside the title: its Instagram profile picture on a highlighted event
+ * (worker/logos.py saves those), its initials otherwise. A repost shows the host's initials,
+ * since the saved picture is the account that shared it.
+ */
+export function ClubAvatar({ event, className }: { event: PublicEvent; className: string }) {
+  const host = event.hostedBy ?? event.clubName;
+  if (event.highlighted && event.clubLogo && !event.hostedBy) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- a small public file from Supabase Storage; next/image would need the host allow-listed for no gain
+      <img src={event.clubLogo} alt="" title={host} loading="lazy" decoding="async" className={`shrink-0 rounded-full bg-current/15 object-cover ${className}`} />
+    );
+  }
+  return (
+    <span className={`grid shrink-0 place-items-center rounded-full bg-current/15 font-display font-semibold ${className}`} title={host} aria-hidden="true">
+      {clubInitials(host)}
+    </span>
+  );
+}
+
 /** "On now" or "Starts in 25 min" from the current time; nothing otherwise (the start time says it). */
 export function StatusBadge({ event, now, className }: { event: PublicEvent; now: number; className: string }) {
   const status = eventStatus(event, now);
@@ -142,7 +162,6 @@ export function EventCard({ event, now, showDate = false }: { event: PublicEvent
   const category = categoryOf(event.category);
   const duration = event.startTimeKnown ? formatDuration(event.startsAt, event.endsAt) : null;
   const date = formatDay(toLocalInputs(event.startsAt).date, "short", campusDate(now));
-  const host = event.hostedBy ?? event.clubName;
   const instagram = instagramLink(event);
 
   const off = event.scheduleStatus !== "scheduled";
@@ -164,13 +183,7 @@ export function EventCard({ event, now, showDate = false }: { event: PublicEvent
             </Link>
           </h3>
         </div>
-        <span
-          className="grid size-10 shrink-0 place-items-center rounded-full bg-current/15 font-display text-xs font-semibold"
-          title={host}
-          aria-hidden="true"
-        >
-          {clubInitials(host)}
-        </span>
+        <ClubAvatar event={event} className="size-10 text-xs" />
       </div>
 
       <p className="mt-1 text-sm opacity-90">

@@ -37,6 +37,7 @@ class FetchResult:
     backend: str
     followers: int | None = None  # when the backend's page showed it
     bio_links: list[dict] | None = None  # [{url, title}]; None from a backend without them (Apify)
+    profile_pic: str | None = None  # the profile picture's CDN address, from the profile page only
 
 
 def fetch_posts(
@@ -64,5 +65,5 @@ def fetch_posts(
 
 
 def _result(fetched: tuple, backend: str) -> FetchResult:
-    posts, followers, *bio = fetched
-    return FetchResult(posts, backend, followers, bio[0] if bio else None)
+    posts, followers, *extra = fetched
+    return FetchResult(posts, backend, followers, *extra)

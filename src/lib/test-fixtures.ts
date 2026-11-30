@@ -30,6 +30,7 @@ export function event(overrides: Partial<PublicEvent> & { date?: string; start?:
     clubId: 1,
     clubName: "A club",
     clubUsername: "aclub",
+    clubLogo: null,
     permalink: null,
     addedByHand: false,
     rubricUrl: null,

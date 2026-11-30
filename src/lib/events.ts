@@ -28,6 +28,7 @@ export type PublicEvent = {
   clubId: number;
   clubName: string;
   clubUsername: string;
+  clubLogo: string | null; // the club's Instagram profile picture (worker/logos.py saves it for highlighted events' clubs)
   permalink: string | null; // the Instagram post; null when there's none, or it was deleted
   addedByHand: boolean; // events.source "manual": no post, so its Instagram button opens the club's profile
   rubricUrl: string | null; // the event's listing on Rubric, the MSU's club platform (tickets, sign-up)
@@ -55,7 +56,7 @@ export const EVENTS_TAG = "events";
 
 const COLUMNS = `id, club_id, name, category, event_type, tags, has_free_food, food_description, cost, price, starts_at, ends_at, start_time_known, location, off_campus, hosted_by, open_to_all,
   ticket_url, schedule_status, registration, registration_where, registration_url, checked_at, flags, communities, highlighted, source,
-  clubs (name, instagram_username, communities), posts (permalink, deleted_at), event_series (days, ends_on, source_url)`;
+  clubs (name, instagram_username, communities, logo_path), posts (permalink, deleted_at), event_series (days, ends_on, source_url)`;
 
 type Row = {
   id: number;
@@ -85,7 +86,7 @@ type Row = {
   communities: string[];
   highlighted: boolean;
   source: string;
-  clubs: { name: string; instagram_username: string; communities: string[] } | null;
+  clubs: { name: string; instagram_username: string; communities: string[]; logo_path: string | null } | null;
   posts: { permalink: string; deleted_at: string | null } | null;
   event_series: { days: number[]; ends_on: string; source_url: string | null } | null;
 };
@@ -106,6 +107,9 @@ function headsUp(flags: string[] | null): string | null {
   if (f.has("caption_changed")) return "The club edited its post since we read it, so details may have changed.";
   return null;
 }
+
+/** A file in the public club-logos bucket, served straight from Supabase Storage. */
+const logoUrl = (path: string) => `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/club-logos/${encodeURIComponent(path)}`;
 
 function toPublicEvent(r: Row): PublicEvent {
   return {
@@ -128,6 +132,7 @@ function toPublicEvent(r: Row): PublicEvent {
     clubId: r.club_id,
     clubName: r.clubs?.name ?? "A McMaster club",
     clubUsername: r.clubs?.instagram_username ?? "",
+    clubLogo: r.clubs?.logo_path ? logoUrl(r.clubs.logo_path) : null,
     // A deleted post would be a dead link; the event itself still stands.
     permalink: r.posts && !r.posts.deleted_at ? r.posts.permalink : null,
     addedByHand: r.source === "manual",

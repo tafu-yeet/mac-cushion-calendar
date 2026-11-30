@@ -60,11 +60,14 @@ def proxy_label(proxy: str | None) -> str:
     return proxy.rsplit("@", 1)[1] if proxy else "direct"
 
 
-def fetch(username: str, since: datetime | None, on_attempt: AttemptLogger) -> tuple[list[Post], int | None, list[dict]]:
+def fetch(
+    username: str, since: datetime | None, on_attempt: AttemptLogger
+) -> tuple[list[Post], int | None, list[dict], str | None]:
     """Fetch a profile page, retrying through a different proxy when blocked.
 
     Returns the recent posts, the follower count (None if the page didn't show
-    it), and the links in the bio ([{url, title}]).
+    it), the links in the bio ([{url, title}]), and the profile picture's
+    address (worker/logos.py saves it for clubs with a highlighted event).
     """
     proxies = proxy_pool()
     if not proxies:
@@ -84,7 +87,7 @@ def fetch(username: str, since: datetime | None, on_attempt: AttemptLogger) -> t
                     allow_redirects=False,
                 )
             status, size = resp.status_code, resp.response_size
-            nodes, followers, bio = parse_page(resp)
+            nodes, followers, bio, pic = parse_page(resp)
         except (_Retryable, RequestException) as e:
             on_attempt(Attempt(username, NAME, attempt, status, "retry", size, proxy_label(proxy), str(e)))
             continue
@@ -92,13 +95,13 @@ def fetch(username: str, since: datetime | None, on_attempt: AttemptLogger) -> t
             on_attempt(Attempt(username, NAME, attempt, status, "failed", size, proxy_label(proxy), str(e)))
             raise
         on_attempt(Attempt(username, NAME, attempt, status, "ok", size, proxy_label(proxy)))
-        return [to_post(node, username) for node in nodes], followers, bio
+        return [to_post(node, username) for node in nodes], followers, bio, pic
 
     raise BlockedError(f"all {MAX_ATTEMPTS} attempts were blocked")
 
 
-def parse_page(resp: requests.Response) -> tuple[list[dict], int | None, list[dict]]:
-    """Return the post nodes, follower count and bio links from a good profile page, or raise."""
+def parse_page(resp: requests.Response) -> tuple[list[dict], int | None, list[dict], str | None]:
+    """Return the post nodes, follower count, bio links and profile picture from a good profile page, or raise."""
     status = resp.status_code
     if 300 <= status < 400:
         location = resp.headers.get("location", "")
@@ -117,7 +120,7 @@ def parse_page(resp: requests.Response) -> tuple[list[dict], int | None, list[di
             raise UnavailableError("account is private")
         # Usually a login wall served in place of the profile.
         raise _Retryable("no post data in page")
-    return nodes, followers_from_html(html), bio_links_from_html(html)
+    return nodes, followers_from_html(html), bio_links_from_html(html), profile_pic_from_html(html)
 
 
 def bio_links_from_html(page: str) -> list[dict]:
@@ -133,6 +136,23 @@ def bio_links_from_html(page: str) -> list[dict]:
     if not links and (m := EXTERNAL_URL.search(page)):
         links = [{"url": json.loads(f'"{m.group(1)}"'), "title": ""}]
     return links
+
+
+OG_IMAGE = re.compile(r'<meta property="og:image" content="([^"]+)"')
+PROFILE_PIC_JSON = re.compile(r'"profile_pic_url":"((?:[^"\\]|\\.)+)"')
+
+
+def profile_pic_from_html(page: str) -> str | None:
+    """The account's profile picture: og:image, which is always the page owner's, else the
+    first profile_pic_url in the page data (other accounts' pictures can come later)."""
+    if m := OG_IMAGE.search(page):
+        return html.unescape(m.group(1))
+    if m := PROFILE_PIC_JSON.search(page):
+        try:
+            return json.loads(f'"{m.group(1)}"')
+        except ValueError:
+            return None
+    return None
 
 
 EXTERNAL_URL = re.compile(r'"external_url":"(https?:[^"]+)"')

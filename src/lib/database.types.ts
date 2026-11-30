@@ -77,6 +77,8 @@ export type Database = {
           id: number
           instagram_username: string
           last_checked_at: string | null
+          logo_at: string | null
+          logo_path: string | null
           name: string
           poll_interval_minutes: number
         }
@@ -90,6 +92,8 @@ export type Database = {
           id?: never
           instagram_username: string
           last_checked_at?: string | null
+          logo_at?: string | null
+          logo_path?: string | null
           name: string
           poll_interval_minutes?: number
         }
@@ -103,6 +107,8 @@ export type Database = {
           id?: never
           instagram_username?: string
           last_checked_at?: string | null
+          logo_at?: string | null
+          logo_path?: string | null
           name?: string
           poll_interval_minutes?: number
         }

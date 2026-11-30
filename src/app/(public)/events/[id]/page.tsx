@@ -4,7 +4,7 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 
 import { BackLink } from "@/components/back-link";
-import { clubInitials, ClubLink, HighlightFrame, RecurringBadge, RegistrationBadge, ScheduleBadge } from "@/components/event-card";
+import { ClubAvatar, ClubLink, HighlightFrame, RecurringBadge, RegistrationBadge, ScheduleBadge } from "@/components/event-card";
 import { AddToCalendar } from "@/components/add-to-calendar";
 import { ExternalIcon, PinIcon, TicketIcon, UtensilsIcon } from "@/components/icons";
 import { FollowButton, RemindButton } from "@/components/member-actions";
@@ -81,7 +81,6 @@ async function EventDetail({ id }: { id: number }) {
   }
   const category = categoryOf(event.category);
   const duration = event.startTimeKnown ? formatDuration(event.startsAt, event.endsAt) : null;
-  const host = event.hostedBy ?? event.clubName;
 
   const cancelled = event.scheduleStatus === "cancelled";
   // The posting club's profile, where its stories (and any change it posted) are.
@@ -95,9 +94,7 @@ async function EventDetail({ id }: { id: number }) {
           <span className="opacity-90">{category.label}</span>
           <RecurringBadge event={event} className="px-2.5 py-0.5" />
         </p>
-        <span className="grid size-12 shrink-0 place-items-center rounded-full bg-current/15 font-display text-sm font-semibold" title={host} aria-hidden="true">
-          {clubInitials(host)}
-        </span>
+        <ClubAvatar event={event} className="size-12 text-sm" />
       </div>
       <h1 className={`mt-2 font-display text-4xl font-semibold leading-[1.05] sm:-mt-4 sm:text-5xl ${cancelled ? "line-through decoration-[3px]" : ""}`}>
         {event.name}

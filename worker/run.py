@@ -21,7 +21,8 @@ the Instagram events (merge.py, every cycle); RUBRIC_MERGE=apply saves the merge
 
 Each fetch also saves captions a club edited and flags events a new post says
 are off; once a day every event in the next two weeks has its post checked
-again (recheck.py). Registration (required, recommended, drop in) is judged for
+again (recheck.py). While a club has a highlighted event coming up, its fetch
+also saves its profile picture for the site (logos.py). Registration (required, recommended, drop in) is judged for
 new and changed events (registration.py).
 """
 
@@ -43,6 +44,7 @@ import auto_approve
 import batch_reader
 import bio_links
 import communities
+import logos
 import merge
 import recheck
 import registration
@@ -89,6 +91,11 @@ def fetch_club(sb: Client, club: dict) -> None:
         bio_links.update(sb, club, result.bio_links)  # the bio's links, and its Linktree page's at most daily
     except Exception as e:  # noqa: BLE001 - the links are a bonus; the posts matter
         print(f"  @{username}: couldn't save bio links ({type(e).__name__}: {e})")
+    try:
+        if path := logos.update(sb, club, result.profile_pic):  # only for clubs with a highlighted event coming up
+            print(f"  @{username}: saved its logo ({path})")
+    except Exception as e:  # noqa: BLE001 - the logo is a bonus; the posts matter
+        print(f"  @{username}: couldn't save its logo ({type(e).__name__}: {e})")
     edited = store.update_captions(sb, result.posts)
     store.mark_seen(sb, [p.id for p in result.posts])
     if edited:
