@@ -44,6 +44,7 @@ from difflib import SequenceMatcher
 
 from curl_cffi import requests
 from curl_cffi.requests.exceptions import RequestException
+from postgrest import ReturnMethod
 from supabase import Client
 
 from clean import clean_place
@@ -130,7 +131,7 @@ class RubricClient:
             "club_id": None, "username": f"rubric:{endpoint.rsplit('/', 1)[-1]}", "backend": "rubric", "attempt": 1,
             "http_status": status, "outcome": outcome, "response_bytes": size, "via": "direct",
             "detail": f"{label} {detail}".strip()[:1000],
-        }).execute()
+        }, returning=ReturnMethod.minimal).execute()
 
     def search(self, desired_type: str, sort_type: str) -> list[dict]:
         """Every page of a McMaster search."""
@@ -281,6 +282,12 @@ def fetch_all(query_for_range) -> list[dict]:
         start += 1000
 
 
+def stored_detail(sb: Client, eid: int) -> dict | None:
+    """The details saved last time, for when fetching them again failed."""
+    rows = sb.table("rubric_events").select("detail").eq("eid", eid).execute().data
+    return rows[0]["detail"] if rows else None
+
+
 def sync(sb: Client, client: RubricClient | None = None) -> SyncResult:
     """Fetch Rubric's listing and upsert it. Safe to run again: unchanged records stay as they are."""
     client = client or RubricClient(sb)
@@ -292,7 +299,7 @@ def sync(sb: Client, client: RubricClient | None = None) -> SyncResult:
         {"society_id": int(s["societyid"]), "name": s["title"].strip(),
          "instagram_username": instagram_username(s.get("instagramurl")), "raw": s, "updated_at": started.isoformat()}
         for s in societies
-    ], on_conflict="society_id").execute()
+    ], on_conflict="society_id", returning=ReturnMethod.minimal).execute()
     out.societies = len(societies)
 
     results = client.events()
@@ -301,13 +308,16 @@ def sync(sb: Client, client: RubricClient | None = None) -> SyncResult:
     if extra:  # an event from a club the club list didn't include
         sb.table("rubric_societies").upsert(
             [{"society_id": sid, "name": name.strip(), "updated_at": started.isoformat()} for sid, name in extra.items()],
-            on_conflict="society_id",
+            on_conflict="society_id", returning=ReturnMethod.minimal,
         ).execute()
 
+    # Without "detail" (about 13 KB a row): an event whose listing didn't change and whose details
+    # aren't due again would parse to the row already stored, so it only needs marking as seen.
     existing = {
         r["eid"]: r for r in fetch_all(lambda a, b: sb.table("rubric_events").select(
-            "eid, content_hash, search, detail, detail_fetched_at, missing_since").range(a, b))
+            "eid, content_hash, search, detail_fetched_at, missing_since").range(a, b))
     }
+    seen = []
     for result in results:
         eid = event_id(result)
         old = existing.get(eid)
@@ -315,12 +325,19 @@ def sync(sb: Client, client: RubricClient | None = None) -> SyncResult:
         stale = old is None or not old["detail_fetched_at"] or (
             datetime.fromisoformat(old["detail_fetched_at"]) < started - DETAILS_MAX_AGE)
         upcoming = int(result["sortindex"]) >= started.timestamp() - 86400
-        detail, fetched = (old or {}).get("detail"), False
-        if old is None or listed_changed or (stale and upcoming):
-            try:
-                detail, fetched = client.details(eid, fresh=listed_changed), True
-            except RuntimeError as e:  # one event's details failing shouldn't stop the rest
-                print(f"  Rubric details for {eid} failed: {e}")
+        if old and old["missing_since"]:
+            out.back.append(eid)
+        if not (old is None or listed_changed or (stale and upcoming)):
+            seen.append(eid)
+            continue
+        try:
+            detail, fetched = client.details(eid, fresh=listed_changed), True
+        except RuntimeError as e:  # one event's details failing shouldn't stop the rest
+            print(f"  Rubric details for {eid} failed: {e}")
+            detail, fetched = stored_detail(sb, eid) if old else None, False
+            if old and not listed_changed:  # nothing new to parse: just seen
+                seen.append(eid)
+                continue
         row = parse_event(result, detail)
         row["last_seen_at"] = started.isoformat()
         row["missing_since"] = None
@@ -331,9 +348,10 @@ def sync(sb: Client, client: RubricClient | None = None) -> SyncResult:
         elif old["content_hash"] != row["content_hash"]:
             out.changed.append(eid)
             row["changed_at"] = started.isoformat()
-        if old and old["missing_since"]:
-            out.back.append(eid)
-        sb.table("rubric_events").upsert(row, on_conflict="eid").execute()
+        sb.table("rubric_events").upsert(row, on_conflict="eid", returning=ReturnMethod.minimal).execute()
+    for i in range(0, len(seen), 200):
+        sb.table("rubric_events").update({"last_seen_at": started.isoformat(), "missing_since": None}, returning=ReturnMethod.minimal) \
+            .in_("eid", seen[i:i + 200]).execute()
     out.events = len(results)
 
     # Upcoming events Rubric no longer lists: keep them, mark them, let merge.py flag theirs.
@@ -348,7 +366,7 @@ def sync(sb: Client, client: RubricClient | None = None) -> SyncResult:
               "not marking them (a bad fetch?)")
         gone = []
     if gone:
-        sb.table("rubric_events").update({"missing_since": started.isoformat()}).in_("eid", gone).execute()
+        sb.table("rubric_events").update({"missing_since": started.isoformat()}, returning=ReturnMethod.minimal).in_("eid", gone).execute()
     out.missing = gone
     out.requests = client.requests
     return out
@@ -471,13 +489,30 @@ def name_score(society: str, club_name: str, username: str, distinctive: dict[st
     return round(best, 3), why
 
 
-def map_societies(sb: Client, verbose: bool = False) -> dict[str, int]:
+# What map_societies, bio_links.map_rubric and merge.load_societies need, read once for the three
+# when a Rubric sync runs (run.fetch_rubric) instead of once by each.
+CLUB_COLUMNS = "id, instagram_username, name, links"
+SOCIETY_COLUMNS = "society_id, name, instagram_username, aliases, club_id, extra_club_ids, match_method, match_status"
+
+
+def load_clubs(sb: Client) -> list[dict]:
+    return fetch_all(lambda a, b: sb.table("clubs").select(CLUB_COLUMNS).order("id").range(a, b))
+
+
+def load_society_rows(sb: Client) -> list[dict]:
+    return fetch_all(lambda a, b: sb.table("rubric_societies").select(SOCIETY_COLUMNS).order("society_id").range(a, b))
+
+
+def map_societies(sb: Client, verbose: bool = False, clubs: list[dict] | None = None,
+                  socs: list[dict] | None = None) -> dict[str, int]:
     """Link Rubric clubs to ours. A person's decisions (method "person", or "rejected") are kept,
-    and so are matches a club's own bio confirmed (method "bio", from bio_links.map_rubric)."""
-    clubs = fetch_all(lambda a, b: sb.table("clubs").select("id, instagram_username, name").range(a, b))
+    and so are matches a club's own bio confirmed (method "bio", from bio_links.map_rubric).
+    Reads clubs and Rubric clubs itself unless given them; given rows are updated as they're saved."""
+    if clubs is None:
+        clubs = fetch_all(lambda a, b: sb.table("clubs").select("id, instagram_username, name").order("id").range(a, b))
     by_handle = {c["instagram_username"]: c for c in clubs}
-    socs = fetch_all(lambda a, b: sb.table("rubric_societies").select(
-        "society_id, name, instagram_username, club_id, match_method, match_status").range(a, b))
+    if socs is None:
+        socs = load_society_rows(sb)
     # How many of our clubs use each word, to tell rare words from common ones.
     distinctive: dict[str, int] = {}
     for c in clubs:
@@ -524,7 +559,11 @@ def map_societies(sb: Client, verbose: bool = False) -> dict[str, int]:
                 print(f"  {status:6} {score:.2f} {s['name'][:50]:50} -> @{club['instagram_username']} [{why}]{note}")
         updates.append(update)
     for i in range(0, len(updates), 200):
-        sb.table("rubric_societies").upsert(updates[i : i + 200], on_conflict="society_id").execute()
+        sb.table("rubric_societies").upsert(updates[i : i + 200], on_conflict="society_id",
+                                            returning=ReturnMethod.minimal).execute()
+    by_id = {s["society_id"]: s for s in socs}
+    for u in updates:  # the rows the next steps read are the ones just saved
+        by_id[u["society_id"]].update(u)
     return counts
 
 

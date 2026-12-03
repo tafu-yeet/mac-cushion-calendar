@@ -23,6 +23,7 @@ from dataclasses import asdict
 from datetime import datetime
 
 import anthropic
+from postgrest import CountMethod, ReturnMethod
 from storage3.exceptions import StorageException
 from supabase import Client
 
@@ -51,7 +52,7 @@ def collect(sb: Client, client: anthropic.Anthropic, pipeline: TwoStageExtractor
         batch = client.messages.batches.retrieve(b["batch_id"])
         if batch.processing_status != "ended":
             continue
-        rows = {p["id"]: p for p in sb.table("posts").select("*, clubs(name)").eq("read_batch", b["batch_id"]).execute().data}
+        rows = {p["id"]: p for p in sb.table("posts").select(store.POST_READ_COLUMNS).eq("read_batch", b["batch_id"]).execute().data}
         counts = {"done": 0, "to check": 0, "again": 0, "failed": 0}
         for entry in client.messages.batches.results(b["batch_id"]):
             stage, _, post_id = entry.custom_id.partition("-")
@@ -61,8 +62,9 @@ def collect(sb: Client, client: anthropic.Anthropic, pipeline: TwoStageExtractor
             outcome = (read_first if STAGES[stage] == "extract" else read_check)(sb, pipeline, row, entry.result)
             counts[outcome] += 1
         # Anything without a usable result goes out again in a later batch.
-        sb.table("posts").update({"read_batch": None}).eq("read_batch", b["batch_id"]).execute()
-        sb.table("llm_batches").update({"status": "done", "ended_at": store.now().isoformat()}).eq("batch_id", b["batch_id"]).execute()
+        sb.table("posts").update({"read_batch": None}, returning=ReturnMethod.minimal).eq("read_batch", b["batch_id"]).execute()
+        sb.table("llm_batches").update({"status": "done", "ended_at": store.now().isoformat()},
+                                       returning=ReturnMethod.minimal).eq("batch_id", b["batch_id"]).execute()
         print(f"batch {b['batch_id']} ({b['stage']}) ended: " + ", ".join(f"{n} {k}" for k, n in counts.items() if n))
 
 
@@ -76,7 +78,7 @@ def read_first(sb: Client, pipeline: TwoStageExtractor, row: dict, result) -> st
         if e.usage:
             store.log_usage(sb, row["id"], e.usage, "extract")
         store.mark_extraction_failed(sb, row["id"], str(e))
-        sb.table("posts").update({"read_batch": None}).eq("id", row["id"]).execute()
+        sb.table("posts").update({"read_batch": None}, returning=ReturnMethod.minimal).eq("id", row["id"]).execute()
         return "failed"
     store.log_usage(sb, row["id"], usage, "extract")
     begun = pipeline.begin(first, usage)
@@ -84,7 +86,7 @@ def read_first(sb: Client, pipeline: TwoStageExtractor, row: dict, result) -> st
         sb.table("posts").update({
             "read_batch": None,
             "first_pass": {"extraction": first.model_dump(mode="json"), "usage": asdict(usage)},
-        }).eq("id", row["id"]).execute()
+        }, returning=ReturnMethod.minimal).eq("id", row["id"]).execute()
         return "to check"
     finish(sb, row, begun)
     return "done"
@@ -114,7 +116,7 @@ def finish(sb: Client, row: dict, result) -> None:
         if purpose != "extract":  # the first reading's usage was logged when it came back
             store.log_usage(sb, row["id"], usage, purpose)
     events = store.save_extraction(sb, row, result)
-    sb.table("posts").update({"read_batch": None, "first_pass": None}).eq("id", row["id"]).execute()
+    sb.table("posts").update({"read_batch": None, "first_pass": None}, returning=ReturnMethod.minimal).eq("id", row["id"]).execute()
     published = sum(e["status"] == "approved" for e in events)
     print(f"  post {row['id']} ({row['permalink']}): {len(events)} event(s), {published} published"
           + (f", checked by {result.verified_by}" if result.verified_by else ""))
@@ -133,7 +135,7 @@ def error_text(result) -> str:
 def give_up_or_retry(sb: Client, row: dict, result) -> str:
     if result.type == "errored" and rejected(result):
         store.mark_extraction_failed(sb, row["id"], error_text(result))
-        sb.table("posts").update({"read_batch": None}).eq("id", row["id"]).execute()
+        sb.table("posts").update({"read_batch": None}, returning=ReturnMethod.minimal).eq("id", row["id"]).execute()
         return "failed"
     return "again"  # overloaded, expired, or canceled: it goes out in a later batch
 
@@ -151,19 +153,26 @@ def post_input(sb: Client, row: dict) -> dict:
 
 def send(sb: Client, client: anthropic.Anthropic, pipeline: TwoStageExtractor) -> None:
     """One batch of checks for posts whose first reading found events, one of first readings."""
-    waiting = sb.table("posts").select("*, clubs(name)").eq("extraction_status", "pending").is_("read_batch", "null")
-    checks = waiting.not_.is_("first_pass", "null").limit(BATCH_MAX_POSTS).execute().data
-    firsts = (
-        sb.table("posts").select("*, clubs(name)").eq("extraction_status", "pending").is_("read_batch", "null")
-        .is_("first_pass", "null").order("posted_at", desc=True).limit(BATCH_MAX_POSTS).execute().data
-    )
+    def waiting(*columns: str, **kw):
+        return sb.table("posts").select(*columns, **kw).eq("extraction_status", "pending").is_("read_batch", "null")
+
+    # Most runs nothing waits: one HEAD request that counts, instead of two reads of every column.
+    if not store.count_posts(waiting("id", count=CountMethod.exact, head=True)):
+        return
+    # Only the columns reading uses, and checks only when there is a check stage to send them to
+    # (otherwise the same posts would be downloaded every run and never sent).
+    checks = (waiting(store.POST_READ_COLUMNS).not_.is_("first_pass", "null").order("posted_at", desc=True)
+              .limit(BATCH_MAX_POSTS).execute().data) if pipeline.check is not None else []
+    firsts = (waiting(store.POST_READ_COLUMNS).is_("first_pass", "null").order("posted_at", desc=True)
+              .limit(BATCH_MAX_POSTS).execute().data) if pipeline.first is not None else []
     for stage, rows, extractor in (("v", checks, pipeline.check), ("e", firsts, pipeline.first)):
         if not rows or extractor is None:
             continue
         requests = [{"custom_id": f"{stage}-{row['id']}", "params": extractor.batch_params(**post_input(sb, row))} for row in rows]
         batch = client.messages.batches.create(requests=requests)
-        sb.table("llm_batches").insert({"batch_id": batch.id, "stage": STAGES[stage], "request_count": len(requests)}).execute()
-        sb.table("posts").update({"read_batch": batch.id}).in_("id", [row["id"] for row in rows]).execute()
+        sb.table("llm_batches").insert({"batch_id": batch.id, "stage": STAGES[stage], "request_count": len(requests)},
+                                       returning=ReturnMethod.minimal).execute()
+        sb.table("posts").update({"read_batch": batch.id}, returning=ReturnMethod.minimal).in_("id", [row["id"] for row in rows]).execute()
         print(f"sent {len(requests)} post(s) for {'the check' if stage == 'v' else 'a first reading'} in batch {batch.id}")
 
 

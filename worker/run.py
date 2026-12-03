@@ -329,10 +329,11 @@ def sync_rubric(sb: Client) -> None:
     if not RUBRIC_ENABLED:
         return
     last = sb.table("rubric_events").select("last_seen_at").order("last_seen_at", desc=True).limit(1).execute().data
+    society_rows = None
     if not last or datetime.fromisoformat(last[0]["last_seen_at"]) <= store.now() - timedelta(minutes=RUBRIC_EVERY_MINUTES):
-        fetch_rubric(sb)
+        society_rows = fetch_rubric(sb)
     today = datetime.now(LOCAL_TZ).date()
-    p = merge.plan(sb, today, today + timedelta(weeks=6))
+    p = merge.plan(sb, today, today + timedelta(weeks=6), society_rows)
     if RUBRIC_MERGE == "apply":
         print("  merged with Instagram:", merge.apply(sb, p))
     else:
@@ -340,21 +341,25 @@ def sync_rubric(sb: Client) -> None:
               f"{len(p.rubric_only)} Rubric only")
 
 
-def fetch_rubric(sb: Client) -> None:
-    """Reads Rubric's listing and links its clubs to ours; a refusal or outage skips it this run."""
+def fetch_rubric(sb: Client) -> list[dict] | None:
+    """Reads Rubric's listing and links its clubs to ours; a refusal or outage skips it this run.
+    Returns the Rubric clubs as the mapping left them, for the merge (None when skipped)."""
     try:
         result = rubric.sync(sb)
     except rubric.RubricBlocked as e:
         print(f"Rubric refused a request ({e}); not working around it, skipping Rubric this run")
-        return
+        return None
     except (RequestException, RuntimeError) as e:
         print(f"Rubric unavailable ({e}); skipping it this run")
-        return
-    rubric.map_societies(sb)
-    bio_links.map_rubric(sb)  # a club's bio linking its Rubric page confirms the match
+        return None
+    # Clubs and Rubric clubs read once for the mapping steps and the merge, not once by each.
+    clubs, socs = rubric.load_clubs(sb), rubric.load_society_rows(sb)
+    rubric.map_societies(sb, clubs=clubs, socs=socs)
+    bio_links.map_rubric(sb, clubs=clubs, socs=socs)  # a club's bio linking its Rubric page confirms the match
     store.mark_rubric_seen(sb)
     print(f"Rubric: {result.events} events, {len(result.new)} new, {len(result.changed)} changed, "
           f"{len(result.missing)} no longer listed ({result.requests} request(s))")
+    return socs
 
 
 if __name__ == "__main__":

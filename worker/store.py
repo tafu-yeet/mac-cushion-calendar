@@ -7,6 +7,8 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from curl_cffi import requests
+from postgrest import CountMethod, ReturnMethod
+from postgrest import ReturnMethod
 from supabase import Client, create_client
 
 import auto_approve
@@ -33,7 +35,24 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def pages(query_for_range, size: int = 1000) -> list[dict]:
+    """Every row of a query, a page at a time (Supabase returns at most 1,000 rows a call).
+    The query needs an order, so the pages don't overlap or skip rows."""
+    rows, start = [], 0
+    while True:
+        page = query_for_range(start, start + size - 1).execute().data
+        rows += page
+        if len(page) < size:
+            return rows
+        start += size
+
+
 # Clubs -------------------------------------------------------------------------
+
+# What a run needs of a club: fetch_club, bio_links.update and logos.update (the bio links
+# themselves are read per club, only when its bio is saved). Not "*": with its links and
+# communities a club was about 1,150 bytes, read for every club 96 times a day; this is about 215.
+CLUB_COLUMNS = "id, instagram_username, name, poll_interval_minutes, last_checked_at, logo_path, logo_at"
 
 def due_clubs(sb: Client, username: str | None = None) -> list[dict]:
     """Active clubs whose polling interval has passed, or one club by username regardless.
@@ -42,17 +61,22 @@ def due_clubs(sb: Client, username: str | None = None) -> list[dict]:
     that posted 1-3 times every SLOW_POLL_HOURS, the rest at their own interval.
     """
     if username:
-        return sb.table("clubs").select("*").eq("instagram_username", username.lower()).execute().data
-    clubs = sb.table("clubs").select("*").eq("active", True).execute().data
+        return sb.table("clubs").select(CLUB_COLUMNS).eq("instagram_username", username.lower()).execute().data
+    clubs = pages(lambda a, b: sb.table("clubs").select(CLUB_COLUMNS).eq("active", True).order("id").range(a, b))
     since = (now() - timedelta(days=30)).isoformat()
+    # A club's recent posts only decide it when its own interval has passed but the longest floor
+    # hasn't: before that it isn't due whatever it posted, after that it is. Only those clubs' posts
+    # are counted, instead of every post of the month (about 4,300 rows) every run.
+    longest = timedelta(hours=max(QUIET_POLL_HOURS, SLOW_POLL_HOURS))
+    unsure = [
+        c["id"] for c in clubs if c["last_checked_at"]
+        and timedelta(minutes=c["poll_interval_minutes"]) <= now() - datetime.fromisoformat(c["last_checked_at"]) < longest
+    ]
     recent: Counter[int] = Counter()
-    start = 0
-    while True:
-        page = sb.table("posts").select("club_id").gte("posted_at", since).range(start, start + 999).execute().data
-        recent.update(p["club_id"] for p in page)
-        if len(page) < 1000:
-            break
-        start += 1000
+    for i in range(0, len(unsure), 200):
+        ids = unsure[i:i + 200]
+        recent.update(p["club_id"] for p in pages(lambda a, b: sb.table("posts").select("club_id").in_("club_id", ids)
+                                                  .gte("posted_at", since).order("id").range(a, b)))
 
     def interval(club: dict) -> int:
         n = recent[club["id"]]
@@ -70,7 +94,7 @@ def mark_checked(sb: Client, club_id: int, followers: int | None = None) -> None
     update = {"last_checked_at": now().isoformat()}
     if followers is not None:
         update |= {"followers": followers, "followers_at": update["last_checked_at"]}
-    sb.table("clubs").update(update).eq("id", club_id).execute()
+    sb.table("clubs").update(update, returning=ReturnMethod.minimal).eq("id", club_id).execute()
 
 
 def log_attempt(sb: Client, club_id: int, a: Attempt) -> None:
@@ -84,7 +108,7 @@ def log_attempt(sb: Client, club_id: int, a: Attempt) -> None:
         "response_bytes": a.response_bytes,
         "via": a.via,
         "detail": a.detail[:1000],
-    }).execute()
+    }, returning=ReturnMethod.minimal).execute()
 
 
 # Posts -------------------------------------------------------------------------
@@ -127,7 +151,14 @@ def insert_new_posts(sb: Client, club_id: int, posts: list[Post], backend: str) 
         for p in posts
         if p.id not in known
     ]
-    return sb.table("posts").insert(rows).execute().data if rows else []
+    if not rows:
+        return []
+    sb.table("posts").insert(rows, returning=ReturnMethod.minimal).execute()
+    # The rows as sent, not as returned (each returned row carried its raw Instagram data back), except
+    # the status: a database trigger skips posts over 7 days old, so read that back, about 40 bytes a row.
+    status = {r["id"]: r["extraction_status"] for r in
+              sb.table("posts").select("id, extraction_status").in_("id", [r["id"] for r in rows]).execute().data}
+    return [r | {"extraction_status": status.get(r["id"], r["extraction_status"])} for r in rows]
 
 
 PINNED_MAX = 3  # a profile can pin up to three posts, shown first whatever their age
@@ -154,9 +185,9 @@ def mark_missing_posts(sb: Client, club_id: int, posts: list[Post]) -> tuple[lis
     gone = [r["id"] for r in stored if r["id"] not in fetched and not r["deleted_at"]]
     back = [r["id"] for r in sb.table("posts").select("id").in_("id", list(fetched)).not_.is_("deleted_at", "null").execute().data]
     if gone:
-        sb.table("posts").update({"deleted_at": now().isoformat()}).in_("id", gone).execute()
+        sb.table("posts").update({"deleted_at": now().isoformat()}, returning=ReturnMethod.minimal).in_("id", gone).execute()
     if back:
-        sb.table("posts").update({"deleted_at": None}).in_("id", back).execute()
+        sb.table("posts").update({"deleted_at": None}, returning=ReturnMethod.minimal).in_("id", back).execute()
     return gone, back
 
 
@@ -185,7 +216,7 @@ def update_captions(sb: Client, posts: list[Post]) -> list[dict]:
             continue
         sb.table("posts").update({
             "caption": new, "previous_caption": row["caption"], "caption_changed_at": now().isoformat(),
-        }).eq("id", row["id"]).execute()
+        }, returning=ReturnMethod.minimal).eq("id", row["id"]).execute()
         changed.append(row | {"caption": new, "previous_caption": row["caption"]})
     return changed
 
@@ -193,8 +224,8 @@ def update_captions(sb: Client, posts: list[Post]) -> list[dict]:
 def mark_seen(sb: Client, post_ids: list[str]) -> None:
     """The events of posts just seen on Instagram were checked now ("Last checked" on the event page)."""
     if post_ids:
-        sb.table("events").update({"checked_at": now().isoformat()}).in_("post_id", post_ids) \
-            .gte("starts_at", (now() - timedelta(days=1)).isoformat()).execute()
+        sb.table("events").update({"checked_at": now().isoformat()}, returning=ReturnMethod.minimal) \
+            .in_("post_id", post_ids).gte("starts_at", (now() - timedelta(days=1)).isoformat()).execute()
 
 
 def mark_rubric_seen(sb: Client) -> None:
@@ -205,8 +236,8 @@ def mark_rubric_seen(sb: Client) -> None:
     eids = [r["eid"] for r in fetch_all(lambda a, b: sb.table("rubric_events").select("eid").is_("missing_since", "null")
                                         .gte("last_seen_at", recent).range(a, b))]
     for i in range(0, len(eids), 200):
-        sb.table("events").update({"checked_at": now().isoformat()}).in_("rubric_eid", eids[i:i + 200]) \
-            .gte("starts_at", (now() - timedelta(days=1)).isoformat()).execute()
+        sb.table("events").update({"checked_at": now().isoformat()}, returning=ReturnMethod.minimal) \
+            .in_("rubric_eid", eids[i:i + 200]).gte("starts_at", (now() - timedelta(days=1)).isoformat()).execute()
 
 
 def flag_event(sb: Client, event_id: int, flag: str, note: str | None = None) -> bool:
@@ -222,7 +253,7 @@ def flag_event(sb: Client, event_id: int, flag: str, note: str | None = None) ->
     if note and note not in notes:
         update["review_notes"] = [*notes, note]
     if update:
-        sb.table("events").update(update).eq("id", event_id).execute()
+        sb.table("events").update(update, returning=ReturnMethod.minimal).eq("id", event_id).execute()
     return "flags" in update
 
 
@@ -239,7 +270,7 @@ def save_image(sb: Client, post: dict) -> str | None:
     sb.storage.from_(POST_IMAGE_BUCKET).upload(
         path, resp.content, {"content-type": content_type, "upsert": "true"}
     )
-    sb.table("posts").update({"image_path": path}).eq("id", post["id"]).execute()
+    sb.table("posts").update({"image_path": path}, returning=ReturnMethod.minimal).eq("id", post["id"]).execute()
     return path
 
 
@@ -263,19 +294,31 @@ def prune_images(sb: Client, limit: int = 500) -> int:
     for i in range(0, len(done), 100):
         chunk = done[i : i + 100]
         sb.storage.from_(POST_IMAGE_BUCKET).remove([r["image_path"] for r in chunk])
-        sb.table("posts").update({"image_path": None}).in_("id", [r["id"] for r in chunk]).execute()
+        sb.table("posts").update({"image_path": None}, returning=ReturnMethod.minimal).in_("id", [r["id"] for r in chunk]).execute()
     return len(done)
 
 
 # Extraction --------------------------------------------------------------------
 
+# What reading a post uses: run.extract_post, batch_reader (post_input, read_check, finish) and
+# save_extraction. Not "*": raw, extraction and the rest made a post about 3.3 KB.
+POST_READ_COLUMNS = "id, club_id, username, posted_at, caption, image_path, permalink, first_pass, clubs(name)"
+
+
+def count_posts(query) -> int:
+    """How many rows a posts query matches, without downloading any (a HEAD request)."""
+    return query.execute().count or 0
+
+
 def pending_posts(sb: Client, limit: int) -> list[dict]:
     """Posts waiting to be read one call at a time: not out in a batch, nor waiting for a batch check."""
-    return (
-        sb.table("posts").select("*, clubs(name)").eq("extraction_status", "pending")
-        .is_("read_batch", "null").is_("first_pass", "null")
-        .order("posted_at").limit(limit).execute().data
-    )
+    def waiting(*columns: str, **kw):
+        return (sb.table("posts").select(*columns, **kw).eq("extraction_status", "pending")
+                .is_("read_batch", "null").is_("first_pass", "null"))
+
+    if not count_posts(waiting("id", count=CountMethod.exact, head=True)):
+        return []
+    return waiting(POST_READ_COLUMNS).order("posted_at").limit(limit).execute().data
 
 
 def posts_with_upcoming_unreviewed_events(sb: Client) -> list[dict]:
@@ -293,7 +336,7 @@ def posts_with_upcoming_unreviewed_events(sb: Client) -> list[dict]:
         return []
     reviewed = {e["post_id"] for e in sb.table("events").select("post_id").in_("post_id", ids).neq("status", "pending").execute().data}
     keep = [i for i in ids if i not in reviewed]
-    return sb.table("posts").select("*, clubs(name)").in_("id", keep).order("posted_at").execute().data if keep else []
+    return sb.table("posts").select(POST_READ_COLUMNS).in_("id", keep).order("posted_at").execute().data if keep else []
 
 
 def save_extraction(sb: Client, post: dict, result: PostResult) -> list[dict]:
@@ -301,7 +344,7 @@ def save_extraction(sb: Client, post: dict, result: PostResult) -> list[dict]:
     copy, or pending for review), and mark the post done. Returns the event rows.
     """
     # Re-running a post replaces its unreviewed events instead of duplicating them.
-    sb.table("events").delete().eq("post_id", post["id"]).eq("status", "pending").execute()
+    sb.table("events").delete(returning=ReturnMethod.minimal).eq("post_id", post["id"]).eq("status", "pending").execute()
     # A program a club asked us to stop listing never comes out of any post (settings.NEVER_LIST).
     rows = [r for r in (_event_row(post, fe) for fe in result.events) if not never_listed(r["name"], r["food_description"])]
     # Each is compared with events already saved, not with this post's others (the model split those).
@@ -325,7 +368,7 @@ def save_extraction(sb: Client, post: dict, result: PostResult) -> list[dict]:
         "extraction": extraction,
         "extraction_error": None,
         "extracted_at": now().isoformat(),
-    }).eq("id", post["id"]).execute()
+    }, returning=ReturnMethod.minimal).eq("id", post["id"]).execute()
     # A repost of a published event whose post was deleted takes that event's place (reposts.py).
     try:
         reposts.after_extraction(sb, saved)
@@ -346,15 +389,15 @@ def log_usage(sb: Client, post_id: str, usage: Usage, purpose: str = "extract") 
         "cache_creation_input_tokens": usage.cache_creation_input_tokens,
         "cache_read_input_tokens": usage.cache_read_input_tokens,
         "cost_usd": round(cost, 6) if cost is not None else None,
-    }).execute()
+    }, returning=ReturnMethod.minimal).execute()
 
 
 def reset_failed_extractions(sb: Client) -> int:
-    rows = (
-        sb.table("posts").update({"extraction_status": "pending", "extraction_error": None})
-        .eq("extraction_status", "failed").execute().data
+    return (
+        sb.table("posts").update({"extraction_status": "pending", "extraction_error": None},
+                                 count=CountMethod.exact, returning=ReturnMethod.minimal)
+        .eq("extraction_status", "failed").execute().count or 0
     )
-    return len(rows)
 
 
 def mark_extraction_failed(sb: Client, post_id: str, error: str) -> None:
@@ -362,7 +405,7 @@ def mark_extraction_failed(sb: Client, post_id: str, error: str) -> None:
         "extraction_status": "failed",
         "extraction_error": error[:1000],
         "extracted_at": now().isoformat(),
-    }).eq("id", post_id).execute()
+    }, returning=ReturnMethod.minimal).eq("id", post_id).execute()
 
 
 def _event_row(post: dict, fe: FinalEvent) -> dict:

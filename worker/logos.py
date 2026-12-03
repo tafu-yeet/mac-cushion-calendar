@@ -26,6 +26,7 @@ from urllib.parse import urlparse
 from curl_cffi import requests
 from curl_cffi.requests.exceptions import RequestException
 from storage3.exceptions import StorageException
+from postgrest import ReturnMethod
 from supabase import Client
 
 import store
@@ -83,7 +84,7 @@ def save(sb: Client, club: dict, url: str) -> str:
 
     path = f"{club['id']}-{int(time.time())}.{TYPES[content_type]}"
     sb.storage.from_(BUCKET).upload(path, resp.content, {"content-type": content_type, "upsert": "true"})
-    sb.table("clubs").update({"logo_path": path, "logo_at": datetime.now(timezone.utc).isoformat()}).eq("id", club["id"]).execute()
+    sb.table("clubs").update({"logo_path": path, "logo_at": datetime.now(timezone.utc).isoformat()}, returning=ReturnMethod.minimal).eq("id", club["id"]).execute()
     old = club.get("logo_path")
     if old and old != path:
         try:

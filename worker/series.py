@@ -21,6 +21,7 @@ from __future__ import annotations
 import sys
 from datetime import date, datetime, time, timedelta, timezone
 
+from postgrest import ReturnMethod
 from supabase import Client
 
 from auto_approve import same_event
@@ -32,6 +33,13 @@ STEPPED_ASIDE = "The club's own post for this day is listed instead."
 SERIES_FIELDS = (
     "id, club_id, name, category, days, start_time, end_time, location, has_free_food, food_description, cost, "
     "open_to_all, description, starts_on, ends_on, skip_dates, active"
+)
+# What run() reads of a program's listed days: every field event_row writes (to see what changed;
+# tests/test_egress.py checks none is missing) and the review state. Not "*".
+LISTED_FIELDS = (
+    "id, club_id, series_id, post_id, source, name, category, event_type, starts_at, ends_at, start_time_known, "
+    "location, off_campus, has_free_food, food_description, cost, open_to_all, description, confidence, reason, "
+    "model, extracted, status, reviewed_by, reviewed_fields, review_notes, highlighted, highlighted_at"
 )
 
 
@@ -80,7 +88,7 @@ def run(sb: Client, apply: bool = True, verbose: bool = False) -> dict[str, int]
     programs = fetch_all(lambda a, b: sb.table("event_series").select(SERIES_FIELDS).range(a, b))
     if not programs:
         return done
-    listed = fetch_all(lambda a, b: sb.table("events").select("*").not_.is_("series_id", "null")
+    listed = fetch_all(lambda a, b: sb.table("events").select(LISTED_FIELDS).not_.is_("series_id", "null")
                        .gte("starts_at", lo).lt("starts_at", hi).range(a, b))
     # The clubs' own events in the window, to see whether one already lists a day.
     club_ids = sorted({s["club_id"] for s in programs})
@@ -103,7 +111,7 @@ def run(sb: Client, apply: bool = True, verbose: bool = False) -> dict[str, int]
             if day not in wanted:
                 if verbose:
                     print(f"  remove   {s['name']} {day}")
-                write("removed", sb.table("events").delete().eq("id", e["id"]))
+                write("removed", sb.table("events").delete(returning=ReturnMethod.minimal).eq("id", e["id"]))
 
         for day, row in wanted.items():
             e = mine.get(day)
@@ -116,7 +124,7 @@ def run(sb: Client, apply: bool = True, verbose: bool = False) -> dict[str, int]
                 if verbose:
                     print(f"  add      {s['name']} {day}")
                 status = {"status": "approved", "auto_approved": True, "reviewed_at": datetime.now(timezone.utc).isoformat()}
-                write("added", sb.table("events").insert(row | status))
+                write("added", sb.table("events").insert(row | status, returning=ReturnMethod.minimal))
                 continue
             if e["reviewed_by"] and e["status"] != "approved":
                 continue  # a person took this day off the site
@@ -124,22 +132,22 @@ def run(sb: Client, apply: bool = True, verbose: bool = False) -> dict[str, int]
                 if verbose:
                     print(f"  aside    {s['name']} {day} (#{covered['id']} “{covered['name']}”)")
                 write("stepped_aside", sb.table("events").update({
-                    "status": "rejected", "review_notes": [*(e["review_notes"] or []), STEPPED_ASIDE]}).eq("id", e["id"]))
+                    "status": "rejected", "review_notes": [*(e["review_notes"] or []), STEPPED_ASIDE]}, returning=ReturnMethod.minimal).eq("id", e["id"]))
                 if e["highlighted"] and apply:  # the highlight moves to the post listed instead
-                    sb.table("events").update({"highlighted": True, "highlighted_at": e["highlighted_at"]}).eq("id", covered["id"]).execute()
+                    sb.table("events").update({"highlighted": True, "highlighted_at": e["highlighted_at"]}, returning=ReturnMethod.minimal).eq("id", covered["id"]).execute()
                 continue
             if not covered and e["status"] == "rejected" and STEPPED_ASIDE in (e["review_notes"] or []):
                 if verbose:
                     print(f"  back     {s['name']} {day}")
                 write("back", sb.table("events").update({
-                    "status": "approved", "review_notes": [n for n in e["review_notes"] if n != STEPPED_ASIDE]}).eq("id", e["id"]))
+                    "status": "approved", "review_notes": [n for n in e["review_notes"] if n != STEPPED_ASIDE]}, returning=ReturnMethod.minimal).eq("id", e["id"]))
             # Edits to the program reach its days, except what a person changed on one.
             reviewed = set(e["reviewed_fields"] or [])
             changes = {k: v for k, v in row.items() if k not in reviewed and not _same(e.get(k), v)}
             if changes:
                 if verbose:
                     print(f"  update   {s['name']} {day}: {', '.join(changes)}")
-                write("updated", sb.table("events").update(changes).eq("id", e["id"]))
+                write("updated", sb.table("events").update(changes, returning=ReturnMethod.minimal).eq("id", e["id"]))
     return done
 
 

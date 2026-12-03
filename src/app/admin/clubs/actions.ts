@@ -3,6 +3,7 @@
 import { refresh, updateTag } from "next/cache";
 
 import { requireAdmin } from "@/lib/auth";
+import { CLUBS_TAG } from "@/lib/clubs";
 import { EVENTS_TAG } from "@/lib/events";
 
 export type AddClubState = { error: string } | { added: string } | null;
@@ -32,6 +33,7 @@ export async function addClub(_prev: AddClubState, formData: FormData): Promise<
   if (error) {
     return { error: error.code === "23505" ? `@${username} is already in the list.` : error.message };
   }
+  updateTag(CLUBS_TAG); // the public club list shows it on the next request
   refresh();
   return { added: username };
 }
@@ -39,6 +41,7 @@ export async function addClub(_prev: AddClubState, formData: FormData): Promise<
 export async function setClubActive(id: number, active: boolean) {
   const { supabase } = await requireAdmin();
   await supabase.from("clubs").update({ active }).eq("id", id);
+  updateTag(CLUBS_TAG);
   refresh();
 }
 
@@ -75,6 +78,7 @@ export async function decideClubLink(formData: FormData): Promise<void> {
 export async function deleteClub(id: number) {
   const { supabase } = await requireAdmin();
   await supabase.from("clubs").delete().eq("id", id);
+  updateTag(CLUBS_TAG);
   updateTag(EVENTS_TAG); // its events disappear from the public pages too
   refresh();
 }

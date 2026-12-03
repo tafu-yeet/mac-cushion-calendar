@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 
 from curl_cffi import requests
 from curl_cffi.requests.exceptions import RequestException
+from postgrest import ReturnMethod
 from supabase import Client
 
 from auto_approve import name_similarity, word_overlap
@@ -134,25 +135,30 @@ def update(sb: Client, club: dict, bio: list[dict] | None) -> list[dict]:
             time.sleep(1)
         update = {"links": bio_links + page_links, "links_checked_at": now().isoformat()}
     if update["links"] != old or "links_checked_at" in update:
-        sb.table("clubs").update(update).eq("id", club["id"]).execute()
+        sb.table("clubs").update(update, returning=ReturnMethod.minimal).eq("id", club["id"]).execute()
     return update["links"]
 
 
 # Using -----------------------------------------------------------------------------
 
-def map_rubric(sb: Client, verbose: bool = False) -> dict[str, int]:
+def map_rubric(sb: Client, verbose: bool = False, clubs: list[dict] | None = None,
+               socs: list[dict] | None = None) -> dict[str, int]:
     """Confirm Rubric club matches from clubs' links. A person's decision stands, and a
     club linking several Rubric clubs (a hub) or a Rubric club Rubric itself ties to
-    another Instagram account confirms nothing."""
-    clubs = [c for c in fetch_all(lambda a, b: sb.table("clubs").select("id, instagram_username, name, links").range(a, b))
-             if c["links"]]
+    another Instagram account confirms nothing. Reads clubs (with links) and Rubric clubs itself
+    unless given them; given Rubric club rows are updated as they're saved."""
+    if clubs is None:
+        clubs = fetch_all(lambda a, b: sb.table("clubs").select("id, instagram_username, name, links").order("id").range(a, b))
+    clubs = [c for c in clubs if c["links"]]
     eids = sorted({e for c in clubs for e in rubric_ids(c["links"], RUBRIC_EVENT)})
     event_society = {}
     for i in range(0, len(eids), 200):
         for r in sb.table("rubric_events").select("eid, society_id").in_("eid", eids[i:i + 200]).execute().data:
             event_society[r["eid"]] = r["society_id"]
-    socs = {s["society_id"]: s for s in fetch_all(lambda a, b: sb.table("rubric_societies").select(
-        "society_id, name, club_id, match_method, match_status").range(a, b))}
+    if socs is None:
+        socs = fetch_all(lambda a, b: sb.table("rubric_societies").select(
+            "society_id, name, club_id, match_method, match_status").order("society_id").range(a, b))
+    socs = {s["society_id"]: s for s in socs}
 
     counts = {"confirmed": 0, "already": 0, "hub": 0, "kept": 0}
     for c in clubs:
@@ -173,8 +179,9 @@ def map_rubric(sb: Client, verbose: bool = False) -> dict[str, int]:
             if verbose:
                 print(f"  kept {s['match_method']}: Rubric “{s['name']}” (@{c['instagram_username']}'s bio links it)")
             continue
-        sb.table("rubric_societies").update({"club_id": c["id"], "match_method": "bio", "match_score": 1.0,
-                                              "match_status": "confirmed"}).eq("society_id", s["society_id"]).execute()
+        confirmed = {"club_id": c["id"], "match_method": "bio", "match_score": 1.0, "match_status": "confirmed"}
+        sb.table("rubric_societies").update(confirmed, returning=ReturnMethod.minimal).eq("society_id", s["society_id"]).execute()
+        s.update(confirmed)
         counts["confirmed"] += 1
         if verbose:
             print(f"  confirmed: Rubric “{s['name']}” is @{c['instagram_username']} (was {s['match_status']} by {s['match_method']})")
@@ -219,7 +226,7 @@ def refresh(sb: Client, verbose: bool = False) -> int:
         if not link:
             continue
         where = {"rubric_event": "rubric", "form": "form"}.get(kind(link["url"]), "link_in_bio")
-        sb.table("events").update({"registration_url": link["url"][:500], "registration_where": where}).eq("id", e["id"]).execute()
+        sb.table("events").update({"registration_url": link["url"][:500], "registration_where": where}, returning=ReturnMethod.minimal).eq("id", e["id"]).execute()
         done += 1
         if verbose:
             print(f"  #{e['id']} {e['name'][:45]} -> {link['title'][:40]} ({link['url'][:70]})")

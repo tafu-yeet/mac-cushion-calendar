@@ -1,16 +1,14 @@
-import { cacheLife } from "next/cache";
 import { connection } from "next/server";
 
+import { getClubs } from "@/lib/clubs";
 import type { TrackedClub } from "@/lib/filters";
-import { createPublicClient } from "@/lib/supabase/public";
 
-/** Every club the worker follows. Its own route so it only loads when a search finds nothing, not with every page. */
+/**
+ * Every club the worker follows. Its own route so it only loads when a search finds nothing, not with
+ * every page. Read from the cached club list the other pages share, so it costs no query of its own.
+ */
 async function trackedClubs(): Promise<TrackedClub[]> {
-  "use cache";
-  cacheLife("hours");
-  const { data, error } = await createPublicClient().from("clubs").select("name, instagram_username").eq("active", true).order("name");
-  if (error) throw new Error(`Couldn't load the club list: ${error.message}`);
-  return data.map((c) => ({ name: c.name ?? c.instagram_username, username: c.instagram_username }));
+  return (await getClubs()).filter((c) => c.active).map((c) => ({ name: c.name, username: c.username }));
 }
 
 export async function GET() {

@@ -61,6 +61,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
 
+from postgrest import ReturnMethod
 from supabase import Client
 
 from extractors.two_stage import FOOD_FIND_NOTE, settle, settleable
@@ -207,7 +208,7 @@ def reject(sb: Client, event_id: int, note: str) -> None:
         "status": "rejected",
         "reviewed_at": datetime.now(timezone.utc).isoformat(),
         "review_notes": [*current["review_notes"], note],
-    }).eq("id", event_id).execute()
+    }, returning=ReturnMethod.minimal).eq("id", event_id).execute()
 
 
 def expire_stale(sb: Client) -> int:
@@ -427,7 +428,7 @@ def settle_saved(sb: Client, events: list[dict], apply: bool) -> int:
                 print(f"  settled #{w.row['id']} {w.row['name']}")
                 w.row["review_notes"] = w.notes
                 if apply:
-                    sb.table("events").update({"review_notes": w.notes}).eq("id", w.row["id"]).execute()
+                    sb.table("events").update({"review_notes": w.notes}, returning=ReturnMethod.minimal).eq("id", w.row["id"]).execute()
     return settled
 
 
@@ -463,7 +464,8 @@ def main() -> None:
             print(f"  {decision.action:7} #{event['id']} {event['name']} | {when}" + (f" | {decision.reason}" if decision.reason else ""))
         if args.apply and (decision.action != "hold" or event["review_notes"] != before):
             sb.table("events").update(
-                {k: event[k] for k in ("status", "auto_approved", "reviewed_at", "review_notes") if k in event}
+                {k: event[k] for k in ("status", "auto_approved", "reviewed_at", "review_notes") if k in event},
+                returning=ReturnMethod.minimal,
             ).eq("id", event["id"]).execute()
         for other_id, note in decision.reject_others:
             if other_id in handled:

@@ -58,6 +58,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
+from postgrest import ReturnMethod
 from supabase import Client
 
 import bio_links
@@ -133,9 +134,11 @@ class Society:
     status: str
 
 
-def load_societies(sb: Client) -> dict[int, Society]:
-    rows = fetch_all(lambda a, b: sb.table("rubric_societies").select(
-        "society_id, name, aliases, club_id, extra_club_ids, match_status").range(a, b))
+def load_societies(sb: Client, rows: list[dict] | None = None) -> dict[int, Society]:
+    """Rubric clubs and the clubs of ours they're linked to; from `rows` when a Rubric sync just read them."""
+    if rows is None:
+        rows = fetch_all(lambda a, b: sb.table("rubric_societies").select(
+            "society_id, name, aliases, club_id, extra_club_ids, match_status").order("society_id").range(a, b))
     out = {}
     for r in rows:
         weight = {"confirmed": 1.0, "review": 0.6}.get(r["match_status"], 0.0)
@@ -163,8 +166,30 @@ EVENT_COLUMNS = (
     "food_description, cost, price, open_to_all, off_campus, confidence, reviewed_fields, reviewed_by, conflicts, flags, "
     "rubric_eid, source, signup_required, food_source, ticket_url, image_url, description, post_id, review_notes, "
     "category, event_type, reason, auto_approved, "
-    "posts(posted_at, caption, deleted_at, permalink), clubs(instagram_username, name, links)"
+    "posts(posted_at, caption, deleted_at, permalink), clubs(instagram_username, name)"
 )
+# The events plan pairs and compares (score_pair, merge_fields, rubric_duplicate, the flags):
+# EVENT_COLUMNS without the ones only a Rubric-only row is compared on (apply's `k in existing`),
+# which rubric_rows keeps. Read every run, so the 8 left out are about 300 bytes a row saved.
+PAIR_COLUMNS = (
+    "id, status, name, club_id, hosted_by, starts_at, ends_at, start_time_known, location, has_free_food, "
+    "food_description, cost, price, confidence, reviewed_fields, reviewed_by, conflicts, flags, "
+    "rubric_eid, source, signup_required, food_source, ticket_url, image_url, description, "
+    "posts(posted_at, caption, deleted_at, permalink), clubs(instagram_username, name)"
+)
+
+
+def attach_links(sb: Client, events: list[dict]) -> None:
+    """Each club's bio links (score_pair looks for the Rubric event among them), read once per club.
+    Embedded in every event row they were most of its bytes, and a club with five events sent them five times."""
+    ids = sorted({e["club_id"] for e in events if e["club_id"]})
+    links: dict[int, list] = {}
+    for i in range(0, len(ids), 200):
+        for c in sb.table("clubs").select("id, links").in_("id", ids[i:i + 200]).execute().data:
+            links[c["id"]] = c["links"] or []
+    for e in events:
+        if e.get("clubs") is not None:
+            e["clubs"]["links"] = links.get(e["club_id"], [])
 
 
 # Scoring -------------------------------------------------------------------------
@@ -475,14 +500,14 @@ class Plan:
     flags: dict[int, set] = field(default_factory=dict)  # event id -> flags for unmatched events
 
 
-def plan(sb: Client, start: date, end: date) -> Plan:
+def plan(sb: Client, start: date, end: date, society_rows: list[dict] | None = None) -> Plan:
     lo, hi = day_bounds(start, end)
     rubric = {r["eid"]: r for r in fetch_all(lambda a, b: sb.table("rubric_events").select(
         "eid, society_id, title, category, price_info, starts_at, ends_at, location, address, description, tickets, "
         "collaborator_ids, image_url, url, changed_at, missing_since").gte("starts_at", lo).lt("starts_at", hi).range(a, b))}
-    events = {e["id"]: e for e in fetch_all(lambda a, b: sb.table("events").select(EVENT_COLUMNS)
+    events = {e["id"]: e for e in fetch_all(lambda a, b: sb.table("events").select(PAIR_COLUMNS)
         .in_("status", ["pending", "approved"]).gte("starts_at", lo).lt("starts_at", hi).range(a, b))}
-    societies = load_societies(sb)
+    societies = load_societies(sb, society_rows)
     matches = sb.table("event_matches").select("rubric_eid, event_id, status, decided_by").neq("status", "review").execute().data
     decided = {(m["rubric_eid"], m["event_id"]): m["status"] for m in matches}
     said_same = {(m["rubric_eid"], m["event_id"]) for m in matches if m["status"] == "merged" and m["decided_by"]}
@@ -490,6 +515,7 @@ def plan(sb: Client, start: date, end: date) -> Plan:
 
     # A weekly program's days (series.py) take their fields from the program, not from a merge.
     instagram = [e for e in events.values() if e["source"] not in ("rubric", "series")]
+    attach_links(sb, instagram)
     # Every status: a Rubric-only event a person rejected must stay rejected, not come back.
     rubric_rows = {
         e["rubric_eid"]: e for e in fetch_all(lambda a, b: sb.table("events").select(EVENT_COLUMNS)
@@ -499,7 +525,7 @@ def plan(sb: Client, start: date, end: date) -> Plan:
     for m in sb.table("event_matches").select("rubric_eid, event_id").eq("status", "review").execute().data:
         waiting.setdefault(m["rubric_eid"], []).append(m["event_id"])
     # Events a person rejected: a Rubric listing of the same event mustn't publish around them.
-    rejected = fetch_all(lambda a, b: sb.table("events").select(EVENT_COLUMNS).eq("status", "rejected")
+    rejected = fetch_all(lambda a, b: sb.table("events").select(PAIR_COLUMNS).eq("status", "rejected")
         .not_.is_("reviewed_by", "null").gte("starts_at", lo).lt("starts_at", hi).range(a, b))
     pairs = []
     for r in rubric.values():
@@ -607,6 +633,22 @@ def plan(sb: Client, start: date, end: date) -> Plan:
 def apply(sb: Client, p: Plan) -> dict[str, int]:
     """Save a plan. Only what differs from what's stored is written."""
     done = {"merged": 0, "added": 0, "updated": 0, "to_review": 0, "flagged": 0}
+    # Other rows holding each merged Rubric event's id, for all the pairs in one call (a call each
+    # before). Each Rubric event is in one pair at most, so no pair's writes change another's rows.
+    eids = sorted({r["eid"] for r, *_ in p.merged})
+    holding: dict[int, list[dict]] = {}
+    for i in range(0, len(eids), 200):
+        rows = sb.table("events").select("id, rubric_eid, reviewed_by, reviewed_fields, status, highlighted, highlighted_at") \
+            .in_("rubric_eid", eids[i:i + 200]).order("id").execute().data
+        for row in rows:
+            holding.setdefault(row["rubric_eid"], []).append(row)
+    # Saved in one call once the pairs are done. plan uses each Rubric event and each event once
+    # (used_r, used_e), so no pair repeats in it and `holding` stays true while the loop runs.
+    matches: list[dict] = []
+
+    def match(r: dict, e: dict, score: float, why: dict, status: str) -> None:
+        matches.append({"rubric_eid": r["eid"], "event_id": e["id"], "score": score, "reasons": why, "status": status})
+
     for r, e, score, why, ch in p.merged:
         update = dict(ch.update)
         flags = merged_flags(e["flags"], ch.flags, e["reviewed_fields"])
@@ -618,35 +660,34 @@ def apply(sb: Client, p: Plan) -> dict[str, int]:
         # but a published one never to an event nobody can see (plan holds those back already). One a
         # person approved gives way too, as the event stays published; one they edited or rejected is
         # theirs to pair ("Needs a look"), until they say the two are the same.
-        old = sb.table("events").select("id, reviewed_by, reviewed_fields, status, highlighted, highlighted_at").eq("rubric_eid", r["eid"]).neq("id", e["id"]).execute().data
+        old = [row for row in holding.get(r["eid"], []) if row["id"] != e["id"]]
         if old and old[0]["status"] == "approved" and e["status"] != "approved":
             continue
         approved_as_is = bool(old) and old[0]["status"] == "approved" and not old[0]["reviewed_fields"]
         if old and (not old[0]["reviewed_by"] or approved_as_is or why.get("decided") == SAID_SAME):
             # Its counts (admin Stats) and any highlight move to the event it joins.
             for counts in ("calendar_adds", "event_engagement"):
-                sb.table(counts).update({"event_id": e["id"]}).eq("event_id", old[0]["id"]).execute()
+                sb.table(counts).update({"event_id": e["id"]}, returning=ReturnMethod.minimal).eq("event_id", old[0]["id"]).execute()
             if old[0]["highlighted"]:
                 update |= {"highlighted": True, "highlighted_at": old[0]["highlighted_at"]}
-            sb.table("events").delete().eq("id", old[0]["id"]).execute()
+            sb.table("events").delete(returning=ReturnMethod.minimal).eq("id", old[0]["id"]).execute()
         elif old:
-            sb.table("event_matches").upsert({"rubric_eid": r["eid"], "event_id": e["id"], "score": score, "reasons": why,
-                                              "status": "review"}, on_conflict="rubric_eid,event_id").execute()
+            match(r, e, score, why, "review")
             done["to_review"] += 1
             continue
         if update:
-            sb.table("events").update(update).eq("id", e["id"]).execute()
+            sb.table("events").update(update, returning=ReturnMethod.minimal).eq("id", e["id"]).execute()
             done["merged"] += 1
-        sb.table("event_matches").upsert({"rubric_eid": r["eid"], "event_id": e["id"], "score": score, "reasons": why,
-                                          "status": "merged"}, on_conflict="rubric_eid,event_id").execute()
+        match(r, e, score, why, "merged")
     for r, e, score, why in p.review:
-        sb.table("event_matches").upsert({"rubric_eid": r["eid"], "event_id": e["id"], "score": score, "reasons": why,
-                                          "status": "review"}, on_conflict="rubric_eid,event_id").execute()
+        match(r, e, score, why, "review")
         done["to_review"] += 1
+    if matches:
+        sb.table("event_matches").upsert(matches, on_conflict="rubric_eid,event_id", returning=ReturnMethod.minimal).execute()
     proposed = {(r["eid"], e["id"]) for r, e, *_ in [*p.merged, *p.review]}
     for m in sb.table("event_matches").select("rubric_eid, event_id").eq("status", "review").execute().data:
         if m["rubric_eid"] in p.rubric and m["event_id"] in p.events and (m["rubric_eid"], m["event_id"]) not in proposed:
-            sb.table("event_matches").delete().eq("rubric_eid", m["rubric_eid"]).eq("event_id", m["event_id"]).execute()
+            sb.table("event_matches").delete(returning=ReturnMethod.minimal).eq("rubric_eid", m["rubric_eid"]).eq("event_id", m["event_id"]).execute()
             done["withdrawn"] = done.get("withdrawn", 0) + 1
     now = datetime.now(timezone.utc).isoformat()
     for r, club_id, existing, hold in p.rubric_only:
@@ -661,8 +702,8 @@ def apply(sb: Client, p: Plan) -> dict[str, int]:
         if existing is None:
             # An earlier merge may have given the Rubric id to an Instagram event that's waiting for
             # review or was rejected; the listing takes it back (one row per Rubric event).
-            sb.table("events").update({"rubric_eid": None}).eq("rubric_eid", r["eid"]).neq("status", "approved").execute()
-            sb.table("events").insert(row | status).execute()
+            sb.table("events").update({"rubric_eid": None}, returning=ReturnMethod.minimal).eq("rubric_eid", r["eid"]).neq("status", "approved").execute()
+            sb.table("events").insert(row | status, returning=ReturnMethod.minimal).execute()
             done["published" if not hold else "added"] = done.get("published" if not hold else "added", 0) + 1
             continue
         reviewed = set(existing["reviewed_fields"] or [])
@@ -675,13 +716,13 @@ def apply(sb: Client, p: Plan) -> dict[str, int]:
             update |= status
             done["published" if not hold else "unpublished"] = done.get("published" if not hold else "unpublished", 0) + 1
         if update:
-            sb.table("events").update(update).eq("id", existing["id"]).execute()
+            sb.table("events").update(update, returning=ReturnMethod.minimal).eq("id", existing["id"]).execute()
             done["updated"] += 1
     for event_id, flags in p.flags.items():
         e = p.events[event_id]
         new = sorted(set(e["flags"] or []) | set(merged_flags([], flags, e["reviewed_fields"])))
         if new != sorted(e["flags"] or []):
-            sb.table("events").update({"flags": new}).eq("id", event_id).execute()
+            sb.table("events").update({"flags": new}, returning=ReturnMethod.minimal).eq("id", event_id).execute()
             done["flagged"] += 1
     return done
 

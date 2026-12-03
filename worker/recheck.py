@@ -32,6 +32,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
+from postgrest import ReturnMethod
 from supabase import Client
 
 import reposts
@@ -89,7 +90,7 @@ def read_updates(sb: Client, rows: list[dict]) -> list[dict]:
     for row in rows:
         if row["extraction_status"] == "skipped" and CANCEL_WORDS.search(row.get("caption") or "") \
                 and datetime.fromisoformat(row["posted_at"]) > datetime.now(timezone.utc) - timedelta(days=MAX_POST_AGE_DAYS):
-            sb.table("posts").update({"extraction_status": "pending"}).eq("id", row["id"]).execute()
+            sb.table("posts").update({"extraction_status": "pending"}, returning=ReturnMethod.minimal).eq("id", row["id"]).execute()
             row["extraction_status"] = "pending"
             queued.append(row)
     return queued
@@ -176,13 +177,13 @@ def daily(sb: Client, fetch_club: Callable[[Client, dict], None], force: bool = 
             print(f"  post {post['shortcode']}: couldn't check ({e})")
             continue
         if caption is None:
-            sb.table("posts").update({"deleted_at": datetime.now(timezone.utc).isoformat()}).eq("id", post["id"]).execute()
+            sb.table("posts").update({"deleted_at": datetime.now(timezone.utc).isoformat()}, returning=ReturnMethod.minimal).eq("id", post["id"]).execute()
             _merge_reposts(lambda: reposts.after_posts_deleted(sb, [post["id"]]))
         else:
             store.mark_seen(sb, [post["id"]])
             if not store._same_caption(caption, post["caption"]) and not _truncated_match(caption, post["caption"]):
                 sb.table("posts").update({"caption": caption, "previous_caption": post["caption"],
-                                          "caption_changed_at": datetime.now(timezone.utc).isoformat()}).eq("id", post["id"]).execute()
+                                          "caption_changed_at": datetime.now(timezone.utc).isoformat()}, returning=ReturnMethod.minimal).eq("id", post["id"]).execute()
     events = [e for e in upcoming_events(sb) if e["post_id"]]
 
     # 3. Deleted or unavailable posts: needs review, never cancelled automatically.
@@ -257,7 +258,7 @@ def reread_edited(sb: Client, items: list[tuple[dict, dict, list[dict]]]) -> lis
                 flagged.append((e["id"], note))
             if off:
                 store.flag_event(sb, e["id"], "possibly_cancelled")
-        sb.table("posts").update({"rechecked_at": datetime.now(timezone.utc).isoformat()}).eq("id", post["id"]).execute()
+        sb.table("posts").update({"rechecked_at": datetime.now(timezone.utc).isoformat()}, returning=ReturnMethod.minimal).eq("id", post["id"]).execute()
     return flagged
 
 

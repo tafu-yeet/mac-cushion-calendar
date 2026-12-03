@@ -36,6 +36,7 @@ from typing import Literal
 
 import anthropic
 import httpx
+from postgrest import ReturnMethod
 from pydantic import BaseModel, Field
 from supabase import Client
 
@@ -231,16 +232,18 @@ def load(sb: Client, everything: bool, ids: list[int] | None = None) -> tuple[li
     """Events to judge (only `ids`, if given), their copies' captions, and their Rubric listings."""
     now = datetime.now(timezone.utc)
     lo, hi = (now - timedelta(days=PAST_DAYS)).isoformat(), (now + timedelta(weeks=AHEAD_WEEKS)).isoformat()
-    events = fetch_all(lambda a, b: sb.table("events").select(COLUMNS).in_("status", ["pending", "approved"])
-                       .gte("starts_at", lo).lt("starts_at", hi).range(a, b))
+    # First only what says whether an event needs judging; most runs none does. The captions and
+    # Rubric details (about 13 KB a listing) are read after, for the events that do.
+    events = fetch_all(lambda a, b: sb.table("events").select(
+        "id, rubric_eid, reviewed_fields, registration_checked_at, posts(caption_changed_at)")
+        .in_("status", ["pending", "approved"]).gte("starts_at", lo).lt("starts_at", hi).range(a, b))
     if ids:
         events, everything = [e for e in events if e["id"] in ids], True
     eids = [e["rubric_eid"] for e in events if e["rubric_eid"]]
-    rubric = {}
+    changed_at = {}
     for i in range(0, len(eids), 200):
-        for r in sb.table("rubric_events").select("eid, url, tickets, description, detail, changed_at") \
-                .in_("eid", eids[i:i + 200]).execute().data:
-            rubric[r["eid"]] = r
+        for r in sb.table("rubric_events").select("eid, changed_at").in_("eid", eids[i:i + 200]).execute().data:
+            changed_at[r["eid"]] = r["changed_at"]
 
     def stale(e: dict) -> bool:
         if "registration" in (e["reviewed_fields"] or []):
@@ -248,10 +251,23 @@ def load(sb: Client, everything: bool, ids: list[int] | None = None) -> tuple[li
         checked = e["registration_checked_at"]
         if everything or not checked:
             return True
-        changed = [(e.get("posts") or {}).get("caption_changed_at"), (rubric.get(e["rubric_eid"]) or {}).get("changed_at")]
+        changed = [(e.get("posts") or {}).get("caption_changed_at"), changed_at.get(e["rubric_eid"])]
         return any(c and c > checked for c in changed)
 
-    todo = [e for e in events if stale(e)]
+    todo_ids = [e["id"] for e in events if stale(e)]
+    if not todo_ids:
+        return [], {}, {}
+    full = {}
+    for i in range(0, len(todo_ids), 200):
+        for e in sb.table("events").select(COLUMNS).in_("id", todo_ids[i:i + 200]).execute().data:
+            full[e["id"]] = e
+    todo = [full[i] for i in todo_ids if i in full]
+    eids = [e["rubric_eid"] for e in todo if e["rubric_eid"]]
+    rubric = {}
+    for i in range(0, len(eids), 200):
+        for r in sb.table("rubric_events").select("eid, url, tickets, description, detail, changed_at") \
+                .in_("eid", eids[i:i + 200]).execute().data:
+            rubric[r["eid"]] = r
     copies: dict[int, list[str]] = {}
     rejected = fetch_all(lambda a, b: sb.table("events").select("review_notes, posts(caption)").eq("status", "rejected")
                          .gte("starts_at", lo).lt("starts_at", hi).not_.is_("post_id", "null").range(a, b))
@@ -309,7 +325,7 @@ def save(sb: Client, e: dict, d: Decision) -> None:
             update["review_notes"] = [*notes, note]
     elif not want and FLAG in flags:
         update["flags"] = sorted(flags - {FLAG})
-    sb.table("events").update(update).eq("id", e["id"]).execute()
+    sb.table("events").update(update, returning=ReturnMethod.minimal).eq("id", e["id"]).execute()
 
 
 def main() -> int:

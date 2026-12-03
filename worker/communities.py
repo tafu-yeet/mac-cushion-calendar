@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 
 import anthropic
 import httpx
+from postgrest import ReturnMethod
 from pydantic import BaseModel
 from supabase import Client
 
@@ -94,9 +95,14 @@ def ask(client: anthropic.Anthropic, model: str, effort: str, system: str, listi
 def tag_clubs(sb: Client, client: anthropic.Anthropic, everything: bool, verbose: bool) -> int:
     from store import log_usage, now
 
-    clubs = [c for c in fetch_all(lambda a, b: sb.table("clubs").select(
-        "id, instagram_username, name, communities, communities_checked_at").range(a, b))
-        if everything or not c["communities_checked_at"]]
+    # Only clubs never tagged, picked out by Supabase: reading all 900 to keep the new few was most runs' cost.
+    def query(a: int, b: int):
+        q = sb.table("clubs").select("id, instagram_username, name, communities, communities_checked_at")
+        return (q if everything else q.is_("communities_checked_at", "null")).order("id").range(a, b)
+
+    clubs = fetch_all(query)
+    if not clubs:
+        return 0
     # The club's full name on Rubric, when we know it: "McMaster TSA" is the Turkish Students
     # Association there, not the Taiwanese one an acronym suggests.
     rubric_names = {s["club_id"]: s["name"] for s in fetch_all(lambda a, b: sb.table("rubric_societies").select(
@@ -118,7 +124,8 @@ def tag_clubs(sb: Client, client: anthropic.Anthropic, everything: bool, verbose
             continue
         for c in chunk:
             new = tags.get(c["id"], [])
-            sb.table("clubs").update({"communities": new, "communities_checked_at": now().isoformat()}).eq("id", c["id"]).execute()
+            sb.table("clubs").update({"communities": new, "communities_checked_at": now().isoformat()},
+                                     returning=ReturnMethod.minimal).eq("id", c["id"]).execute()
             done += 1
             if verbose and new:
                 print(f"  @{c['instagram_username']:28} {', '.join(new)}")
@@ -130,8 +137,9 @@ def tag_events(sb: Client, client: anthropic.Anthropic, everything: bool, verbos
 
     lo = (datetime.now(timezone.utc) - timedelta(days=PAST_DAYS)).isoformat()
     hi = (datetime.now(timezone.utc) + timedelta(weeks=AHEAD_WEEKS)).isoformat()
+    # First only what says whether an event needs tagging; the captions are read after, for those that do.
     events = fetch_all(lambda a, b: sb.table("events").select(
-        "id, name, communities_checked_at, reviewed_fields, posts(caption, caption_changed_at), clubs(name, communities)")
+        "id, communities_checked_at, reviewed_fields, posts(caption_changed_at)")
         .in_("status", ["approved", "pending"]).gte("starts_at", lo).lt("starts_at", hi).range(a, b))
 
     def stale(e: dict) -> bool:
@@ -140,7 +148,15 @@ def tag_events(sb: Client, client: anthropic.Anthropic, everything: bool, verbos
         changed = (e.get("posts") or {}).get("caption_changed_at")
         return everything or not e["communities_checked_at"] or bool(changed and changed > e["communities_checked_at"])
 
-    todo = [e for e in events if stale(e)]
+    todo_ids = [e["id"] for e in events if stale(e)]
+    if not todo_ids:
+        return 0
+    full = {}
+    for i in range(0, len(todo_ids), 200):
+        for e in sb.table("events").select("id, name, posts(caption), clubs(name, communities)") \
+                .in_("id", todo_ids[i:i + 200]).execute().data:
+            full[e["id"]] = e
+    todo = [full[i] for i in todo_ids if i in full]
     system = RULES.replace("{taxonomy}", taxonomy()) + "\n\n" + EVENT_RULES + " Answer for every event id."
     done = 0
     for i in range(0, len(todo), EVENTS_PER_CALL):
@@ -160,7 +176,8 @@ def tag_events(sb: Client, client: anthropic.Anthropic, everything: bool, verbos
         for e in chunk:
             own = set((e.get("clubs") or {}).get("communities") or [])
             new = sorted(set(tags.get(e["id"], [])) - own)
-            sb.table("events").update({"communities": new, "communities_checked_at": now().isoformat()}).eq("id", e["id"]).execute()
+            sb.table("events").update({"communities": new, "communities_checked_at": now().isoformat()},
+                                      returning=ReturnMethod.minimal).eq("id", e["id"]).execute()
             done += 1
             if verbose and new:
                 print(f"  #{e['id']:5} {e['name'][:45]:45} + {', '.join(new)}")

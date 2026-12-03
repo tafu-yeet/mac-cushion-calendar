@@ -175,10 +175,25 @@ function collapseCopies(events: PublicEvent[]): PublicEvent[] {
   return kept;
 }
 
-/** Approved events starting in [fromIso, toIso), earliest first, one listing per event. */
+/**
+ * Approved events starting in [fromIso, toIso), earliest first, one listing per event.
+ *
+ * Two layers, because each serverless instance has its own memory and starts empty: this
+ * instance's memory for a minute, then Vercel's shared cache (sharedEventsBetween) for five.
+ * Supabase sees each range about once per five minutes however many instances run, where
+ * before every instance asked once a minute (about 5,400 calls a day). Admin edits clear
+ * both layers through EVENTS_TAG.
+ */
 export async function getEventsBetween(fromIso: string, toIso: string): Promise<PublicEvent[]> {
   "use cache";
-  cacheLife("minutes");
+  cacheLife({ stale: 300, revalidate: 60, expire: 3600 });
+  cacheTag(EVENTS_TAG);
+  return sharedEventsBetween(fromIso, toIso);
+}
+
+async function sharedEventsBetween(fromIso: string, toIso: string): Promise<PublicEvent[]> {
+  "use cache: remote";
+  cacheLife({ stale: 300, revalidate: 300, expire: 3600 });
   cacheTag(EVENTS_TAG);
 
   const { data, error } = await createPublicClient()
@@ -192,10 +207,13 @@ export async function getEventsBetween(fromIso: string, toIso: string): Promise<
   return collapseCopies((data as Row[]).map(toPublicEvent));
 }
 
+// One club's events and one event: many different keys, each asked rarely, so these stay in
+// each instance's memory only (a shared cache would mostly store entries nobody reads again).
+
 /** One club's approved events starting from fromIso, earliest first: its page and its calendar feed. */
 export async function getClubEvents(clubId: number, fromIso: string): Promise<PublicEvent[]> {
   "use cache";
-  cacheLife("minutes");
+  cacheLife({ stale: 300, revalidate: 300, expire: 3600 });
   cacheTag(EVENTS_TAG);
 
   const { data, error } = await createPublicClient()
@@ -213,7 +231,7 @@ export async function getClubEvents(clubId: number, fromIso: string): Promise<Pu
 /** One approved event, or null if it doesn't exist or isn't public. */
 export async function getEvent(id: number): Promise<PublicEvent | null> {
   "use cache";
-  cacheLife("minutes");
+  cacheLife({ stale: 300, revalidate: 300, expire: 3600 });
   cacheTag(EVENTS_TAG);
 
   if (!Number.isInteger(id) || id <= 0) return null;
