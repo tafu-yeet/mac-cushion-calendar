@@ -49,7 +49,7 @@ async function Feed({ searchParams }: { searchParams: PageProps<"/">["searchPara
   const { events, today, now, filters, member } = await loadFeed(searchParams);
   return (
     <MemberSeed member={member}>
-      <AutoRefresh minutes={5} />
+      <AutoRefresh />
       <WhatsOn events={events} today={today} now={now} fromUrl={filters} />
     </MemberSeed>
   );

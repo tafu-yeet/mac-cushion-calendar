@@ -14,7 +14,8 @@ export const DIGEST_MAX_FREE_FOOD = 5;
 /** No more than this many picks from one club, so one busy club can't fill the email. */
 export const DIGEST_MAX_PER_CLUB = 3;
 
-/** A reminder goes out once the event is this close (the job runs every 15 minutes). */
+/** Too close for a reminder (the Remind button hides). Reminders go out 45 to 75 minutes ahead: the job runs
+ * every 30 minutes and sends for events starting within REMINDER_WINDOW_MINUTES. */
 export const REMINDER_LEAD_MINUTES = 60;
 export const REMINDER_WINDOW_MINUTES = 75;
 

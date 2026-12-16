@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import type { MouseEventHandler } from "react";
 
 import { ChevronIcon, TodayIcon } from "@/components/icons";
 import { filterParams, type Filters } from "@/lib/filters";
@@ -20,7 +21,9 @@ export function calendarHref(view: CalendarView, date: string | null, filters: F
   return `/${view}${query ? `?${query}` : ""}`;
 }
 
-type Step = { label: string; href: string };
+// onClick can handle the step in the browser (preventDefault) instead of loading href, like the day view
+// moving within the week it already has.
+type Step = { label: string; href: string; onClick?: MouseEventHandler<HTMLAnchorElement> };
 
 /** Week / Day pills, a jump-to-today button, and the "SEP 28 ‹ OCT 5–11 › OCT 12" switcher. */
 export function CalendarHeader({
@@ -28,6 +31,7 @@ export function CalendarHeader({
   weekHref,
   dayHref,
   todayHref,
+  onToday,
   atToday,
   prev,
   current,
@@ -37,6 +41,7 @@ export function CalendarHeader({
   weekHref: string;
   dayHref: string;
   todayHref: string;
+  onToday?: MouseEventHandler<HTMLAnchorElement>;
   atToday: boolean;
   prev: Step;
   current: string;
@@ -60,6 +65,7 @@ export function CalendarHeader({
         </div>
         <Link
           href={todayHref}
+          onClick={onToday}
           aria-label={view === "week" ? "This week" : "Today"}
           title={view === "week" ? "This week" : "Today"}
           className={`grid size-9 place-items-center rounded-full transition-colors ${
@@ -71,12 +77,12 @@ export function CalendarHeader({
       </div>
 
       <nav aria-label={view === "week" ? "Weeks" : "Days"} className="flex items-center justify-between rounded-full bg-panel px-2 py-1.5 shadow-sm">
-        <Link href={prev.href} className="flex min-w-0 items-center gap-1 rounded-full px-3 py-1 text-maroon/75 hover:text-maroon">
+        <Link href={prev.href} onClick={prev.onClick} className="flex min-w-0 items-center gap-1 rounded-full px-3 py-1 text-maroon/75 hover:text-maroon">
           <ChevronIcon direction="left" className="size-4 shrink-0" />
           <span className="truncate text-sm font-medium uppercase tracking-wider sm:text-base">{prev.label}</span>
         </Link>
         <span className="shrink-0 px-2 text-center font-display text-base font-semibold uppercase tracking-wide sm:text-lg">{current}</span>
-        <Link href={next.href} className="flex min-w-0 items-center justify-end gap-1 rounded-full px-3 py-1 text-maroon/75 hover:text-maroon">
+        <Link href={next.href} onClick={next.onClick} className="flex min-w-0 items-center justify-end gap-1 rounded-full px-3 py-1 text-maroon/75 hover:text-maroon">
           <span className="truncate text-sm font-medium uppercase tracking-wider sm:text-base">{next.label}</span>
           <ChevronIcon className="size-4 shrink-0" />
         </Link>

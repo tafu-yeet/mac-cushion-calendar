@@ -4,7 +4,8 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { runEmailJobs } from "@/lib/email/jobs";
 
-// Called every 15 minutes by pg_cron (supabase/migrations/20261124130000_member_email_cron.sql)
+// Called every 30 minutes by pg_cron (supabase/migrations/20261124130000_member_email_cron.sql, then
+// 20261216120000_member_email_cron_30min.sql)
 // with "Authorization: Bearer <CRON_SECRET>". Anyone else gets a 401. Running it twice at once
 // is safe: every email is claimed in email_sends before it's sent.
 export const maxDuration = 300;

@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import type { MouseEvent } from "react";
 
 import { BigDate, DateStats } from "@/components/big-date";
 import { EventCard } from "@/components/event-card";
@@ -14,10 +16,14 @@ import { CalendarHeader, calendarHref, dayLabel, shortDay } from "../calendar-he
 import type { WeekDay } from "../week/types";
 import { DayTimeline } from "./day-timeline";
 
-/** One day on an hour timeline, with the rest of its week a tap away. */
+/**
+ * One day on an hour timeline, with the rest of its week a tap away. The server sends the whole week, so
+ * moving to another day of it (the day buttons, the arrows, Today) happens here, with the address
+ * updated, instead of asking the server to render the same week again. Another week loads as a page.
+ */
 export function DayBrowser({
   days,
-  date,
+  date: serverDate,
   today,
   now: serverNow,
   fromUrl,
@@ -29,6 +35,11 @@ export function DayBrowser({
   fromUrl: Filters;
 }) {
   const [filters, update] = useFilters(fromUrl);
+  const inWeek = (d: string) => days.some((x) => x.date === d);
+  // The address says which day: Next keeps useSearchParams in step with pushState below and with
+  // Back and Forward, which can also bring back an earlier week. No date means today.
+  const asked = useSearchParams().get("date") ?? today;
+  const date = inWeek(asked) ? asked : serverDate;
   const now = useNow(serverNow);
   const { personal, mine } = usePersonal(today);
   const shown = days.map((d) => ({ ...d, events: d.events.filter((e) => matchesFilters(e, filters, personal)).sort(byStart) }));
@@ -42,6 +53,12 @@ export function DayBrowser({
   const highlighted = selected.events.filter((e) => e.highlighted);
 
   const day = (d: string) => calendarHref("day", d === today ? null : d, filters);
+  // A plain click on a day of this week: show it here. Other weeks, and a click to open a new tab, load the link.
+  const pick = (d: string) => (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!inWeek(d) || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    if (d !== date) window.history.pushState(null, "", day(d));
+  };
   const monday = mondayOf(date);
   const isToday = date === today;
 
@@ -52,10 +69,11 @@ export function DayBrowser({
         weekHref={calendarHref("week", monday === mondayOf(today) ? null : monday, filters)}
         dayHref={day(date)}
         todayHref={day(today)}
+        onToday={pick(today)}
         atToday={isToday}
-        prev={{ label: shortDay(addDays(date, -1)), href: day(addDays(date, -1)) }}
+        prev={{ label: shortDay(addDays(date, -1)), href: day(addDays(date, -1)), onClick: pick(addDays(date, -1)) }}
         current={dayLabel(date, today)}
-        next={{ label: shortDay(addDays(date, 1)), href: day(addDays(date, 1)) }}
+        next={{ label: shortDay(addDays(date, 1)), href: day(addDays(date, 1)), onClick: pick(addDays(date, 1)) }}
       />
 
       <div className="flex items-end justify-between gap-4">
@@ -75,6 +93,7 @@ export function DayBrowser({
             <Link
               key={d.date}
               href={day(d.date)}
+              onClick={pick(d.date)}
               aria-current={active ? "date" : undefined}
               className={`flex flex-col items-center rounded-2xl py-2 text-xs transition-colors ${
                 active

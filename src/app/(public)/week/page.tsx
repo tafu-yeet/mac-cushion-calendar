@@ -34,7 +34,7 @@ async function Week({ searchParams }: { searchParams: PageProps<"/week">["search
 
   return (
     <>
-      <AutoRefresh minutes={10} />
+      <AutoRefresh />
       <WeekBrowser days={days} monday={monday} thisMonday={mondayOf(today)} today={today} fromUrl={parseFilters(params)} />
     </>
   );

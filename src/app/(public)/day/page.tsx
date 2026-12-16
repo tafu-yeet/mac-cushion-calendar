@@ -38,7 +38,7 @@ async function Day({ searchParams }: { searchParams: PageProps<"/day">["searchPa
   const { days, date, today, now, filters } = await loadDay(searchParams);
   return (
     <>
-      <AutoRefresh minutes={5} />
+      <AutoRefresh />
       <DayBrowser days={days} date={date} today={today} now={now} fromUrl={filters} />
     </>
   );
