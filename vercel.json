@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "echo Winter break: serving the static page in maintenance/",
+  "outputDirectory": "maintenance",
+  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+}

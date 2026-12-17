@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mac Cushion Calendar is on winter break</title>
+<meta name="description" content="Every McMaster club event in one place. We're on winter break and back January 4th.">
+<meta property="og:title" content="Mac Cushion Calendar is on winter break">
+<meta property="og:description" content="We're back January 4th!">
+<link rel="icon" href="/icon.png" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#fff4e6">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --maroon: #7a1f3d; --gold: #f9b93b; --pink: #ffe3ea; --cream: #fff4e6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    min-height: 100vh; min-height: 100dvh;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px 16px;
+    background: var(--cream); color: var(--maroon);
+    font-family: Nunito, system-ui, -apple-system, "Segoe UI", sans-serif;
+    text-align: center;
+  }
+  main {
+    width: 100%; max-width: 560px;
+    background: #fff; border-radius: 32px; padding: 40px 24px 32px;
+    box-shadow: 0 1px 2px rgba(122, 31, 61, .08), 0 12px 40px rgba(122, 31, 61, .08);
+  }
+  .logo { width: 72px; height: 72px; border-radius: 20px; }
+  .name { margin: 12px 0 0; font: 600 15px/1.2 Fredoka, Nunito, sans-serif; letter-spacing: .02em; opacity: .75; }
+  h1 { text-wrap: balance; margin: 20px 0 8px; font: 600 clamp(30px, 8vw, 44px)/1.1 Fredoka, Nunito, sans-serif; }
+  .lede { margin: 0 auto; max-width: 400px; font-size: 17px; line-height: 1.5; }
+  .countdown { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 28px 0 8px; }
+  .unit { background: var(--pink); border-radius: 20px; padding: 14px 4px 10px; }
+  .num { display: block; font: 600 clamp(28px, 9vw, 42px)/1 Fredoka, Nunito, sans-serif; font-variant-numeric: tabular-nums; }
+  .label { display: block; margin-top: 6px; font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; opacity: .7; }
+  .soon { display: none; margin: 28px 0 8px; padding: 18px; border-radius: 20px; background: var(--pink); font: 600 22px/1.3 Fredoka, Nunito, sans-serif; }
+  .ig {
+    display: inline-flex; align-items: center; gap: 8px; margin-top: 24px; min-height: 44px; padding: 10px 20px;
+    border-radius: 999px; background: var(--gold); color: var(--maroon); font-weight: 700; text-decoration: none;
+  }
+  .ig:hover { filter: brightness(.96); }
+  .ig:focus-visible { outline: 3px solid var(--maroon); outline-offset: 3px; }
+  .small { margin: 20px 0 0; font-size: 14px; opacity: .7; }
+</style>
+</head>
+<body>
+<main>
+  <img class="logo" src="/logo-mark.png" alt="" width="72" height="72">
+  <p class="name">Mac Cushion Calendar</p>
+  <h1>We'll be back January&nbsp;4th!</h1>
+  <p class="lede">We're taking a winter break. Every McMaster club event will be back in one place for the new term.</p>
+
+  <div class="countdown" id="countdown" role="timer" aria-label="Time until we're back">
+    <div class="unit"><span class="num" id="d">--</span><span class="label">Days</span></div>
+    <div class="unit"><span class="num" id="h">--</span><span class="label">Hours</span></div>
+    <div class="unit"><span class="num" id="m">--</span><span class="label">Min</span></div>
+    <div class="unit"><span class="num" id="s">--</span><span class="label">Sec</span></div>
+  </div>
+  <p class="soon" id="soon">Any minute now. Check back soon!</p>
+
+  <a class="ig" href="https://www.instagram.com/mac.cushioncalendar/" rel="noopener">Follow @mac.cushioncalendar</a>
+  <p class="small">Happy holidays, and good luck on exams.</p>
+</main>
+<script>
+  // Midnight on January 4, 2027, Hamilton time (EST, UTC-5).
+  var BACK = Date.parse("2027-01-04T00:00:00-05:00");
+  var el = function (id) { return document.getElementById(id); };
+  var pad = function (n) { return n < 10 ? "0" + n : String(n); };
+  function tick() {
+    var left = Math.max(0, Math.floor((BACK - Date.now()) / 1000));
+    if (left === 0) {
+      el("countdown").style.display = "none";
+      el("soon").style.display = "block";
+      return false;
+    }
+    el("d").textContent = Math.floor(left / 86400);
+    el("h").textContent = pad(Math.floor(left / 3600) % 24);
+    el("m").textContent = pad(Math.floor(left / 60) % 60);
+    el("s").textContent = pad(left % 60);
+    return true;
+  }
+  if (tick()) var timer = setInterval(function () { if (!tick()) clearInterval(timer); }, 1000);
+</script>
+</body>
+</html>
